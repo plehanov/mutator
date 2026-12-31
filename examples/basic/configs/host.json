@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "state_dir": "../out",
+  "cgroup_parent": "self",
+  "affinity_mode": "process",
+  "memory_mib": 256,
+  "system_reserve_mib": 256,
+  "reserve_cores": 1,
+  "max_parallel": 2,
+  "initial_parallel": 2,
+  "tune_window_sec": 5,
+  "max_core_busy_percent": 80,
+  "max_cpu_busy_percent": 95,
+  "max_memory_psi_avg10": 5,
+  "poll_ms": 100,
+  "log_limit_mib": 1,
+  "exit_when_idle": true,
+  "tools": {
+    "executables": {
+      "python": "/usr/bin/python3"
+    }
+  }
+}

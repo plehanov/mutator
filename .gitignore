@@ -1,0 +1,9 @@
+/bin/
+/.local/
+/out/
+*.test
+coverage.out
+/.opencode/
+/examples/basic/work/
+__pycache__/
+AGENTS.md

@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "selection": {"groups": ["pipeline"]},
+  "wait_timeout_sec": 60
+}

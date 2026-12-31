@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "tests": [
+    {
+      "version": 1,
+      "id": "prepare",
+      "profile": "example-prepare-v1",
+      "command": ["@python", "worker.py", "prepare"],
+      "dir": "..",
+      "workspace_mode": "shared",
+      "cores": 1,
+      "threads": 1,
+      "memory_mib": 64,
+      "pids": 32,
+      "timeout_sec": 10,
+      "labels": {"feature": ["input"], "theme": ["smoke"]}
+    },
+    {
+      "version": 1,
+      "id": "sum",
+      "profile": "example-sum-v1",
+      "command": ["@python", "worker.py", "sum"],
+      "dir": "..",
+      "workspace_mode": "shared",
+      "cores": 1,
+      "threads": 1,
+      "memory_mib": 64,
+      "pids": 32,
+      "timeout_sec": 10,
+      "depends_on": ["prepare"],
+      "labels": {"feature": ["statistics"], "theme": ["smoke"]}
+    },
+    {
+      "version": 1,
+      "id": "maximum",
+      "profile": "example-maximum-v1",
+      "command": ["@python", "worker.py", "maximum"],
+      "dir": "..",
+      "workspace_mode": "shared",
+      "cores": 1,
+      "threads": 1,
+      "memory_mib": 64,
+      "pids": 32,
+      "timeout_sec": 10,
+      "depends_on": ["prepare"],
+      "labels": {"feature": ["statistics"], "theme": ["smoke"]}
+    },
+    {
+      "version": 1,
+      "id": "verify",
+      "profile": "example-verify-v1",
+      "command": ["@python", "worker.py", "verify"],
+      "dir": "..",
+      "workspace_mode": "shared",
+      "cores": 1,
+      "threads": 1,
+      "memory_mib": 64,
+      "pids": 32,
+      "timeout_sec": 10,
+      "depends_on": ["sum", "maximum"],
+      "labels": {"feature": ["validation"], "theme": ["smoke"]}
+    }
+  ],
+  "groups": {
+    "prepare-only": {"tests": ["prepare"]},
+    "statistics": {"tests": ["prepare", "sum", "maximum"]},
+    "pipeline": {"tests": ["prepare", "sum", "maximum", "verify"]},
+    "smoke": {"groups": ["pipeline"]}
+  }
+}
