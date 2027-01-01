@@ -46,7 +46,8 @@ func mutationCLI(args []string, out io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("usage: mutator mutation validate|prepare|run|report or validate-external|prepare-external|report-external; see docs/mutation.md and docs/external-engine.md")
 	}
-	if args[0] == "validate-external" || args[0] == "prepare-external" || args[0] == "report-external" {
+	if args[0] == "validate-external" || args[0] == "prepare-external" || args[0] == "report-external" ||
+		args[0] == "run-external" || args[0] == "wait-external" || args[0] == "notify-external" {
 		return externalMutationCLI(args, out)
 	}
 	action := args[0]

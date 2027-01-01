@@ -103,6 +103,9 @@ func mcpTools() []any {
 		{"mutator_mutation_external_validate", "Check an existing-engine bridge configuration and explicit selection without executing it.", []string{"config", "mutants"}, true},
 		{"mutator_mutation_external_prepare", "Prepare an existing-engine bridge scenario in an existing workspace; does not execute checks.", []string{"config", "mutants"}, false},
 		{"mutator_mutation_external_report", "Join an existing-engine result with the authoritative scheduler outcome and save a final report.", []string{"run"}, false},
+		{"mutator_mutation_external_run", "Validate, prepare, execute and finalize one explicit external mutation selection; optionally detach with notification delivery.", []string{"config", "mutants", "notify"}, false},
+		{"mutator_mutation_external_wait", "Wait locally for an existing external run and notification attempt without resubmitting checks.", []string{"run"}, false},
+		{"mutator_mutation_external_notify", "Explicitly retry delivery of an existing completion event; never rerun checks.", []string{"run", "notify"}, false},
 		{"mutator_validate", "Resolve a selection and validate tool paths without executing tests.", []string{"group", "test", "match", "exclude", "selection", "catalog", "tools", "batch"}, true},
 		{"mutator_submit", "Queue a selected batch for the existing pool; does not launch a runner.", []string{"group", "test", "match", "exclude", "selection", "catalog", "tools", "batch", "job"}, false},
 		{"mutator_run", "Start a background resource-controlled pool. Executes trusted workspace commands.", []string{"group", "test", "match", "exclude", "selection", "catalog", "tools", "batch", "heuristics"}, false},
@@ -127,6 +130,13 @@ func mcpTools() []any {
 		if spec.name == "mutator_scenario" {
 			props["detach"] = map[string]any{"type": "boolean"}
 		}
+		if spec.name == "mutator_mutation_external_run" {
+			props["detach"] = map[string]any{"type": "boolean"}
+			props["no_notify"] = map[string]any{"type": "boolean"}
+		}
+		if spec.name == "mutator_mutation_external_run" || spec.name == "mutator_mutation_external_wait" {
+			props["wait_timeout_sec"] = map[string]any{"type": "integer", "minimum": 1, "maximum": 604800}
+		}
 		out = append(out, map[string]any{"name": spec.name, "description": spec.description,
 			"inputSchema": map[string]any{"type": "object", "properties": props, "required": []string{"workspace"}, "additionalProperties": false},
 			"annotations": map[string]any{"readOnlyHint": spec.readOnly, "destructiveHint": !spec.readOnly, "openWorldHint": false}})
@@ -139,12 +149,12 @@ func callMCP(name string, args map[string]json.RawMessage) (string, error) {
 	if err := json.Unmarshal(args["workspace"], &workspace); err != nil || !filepath.IsAbs(workspace) {
 		return "", errors.New("workspace must be an absolute path")
 	}
-	for _, action := range []string{"validate", "prepare", "report"} {
+	for _, action := range []string{"validate", "prepare", "report", "run", "wait", "notify"} {
 		if name != "mutator_mutation_external_"+action {
 			continue
 		}
 		argv := []string{action + "-external", "--workspace", workspace}
-		for _, field := range []string{"config", "mutants", "run"} {
+		for _, field := range []string{"config", "mutants", "run", "notify"} {
 			if raw, exists := args[field]; exists {
 				var value string
 				if err := json.Unmarshal(raw, &value); err != nil {
@@ -155,6 +165,28 @@ func callMCP(name string, args map[string]json.RawMessage) (string, error) {
 				}
 				argv = append(argv, "--"+field, value)
 			}
+		}
+		for _, field := range []string{"detach", "no_notify"} {
+			if raw, exists := args[field]; exists {
+				var enabled bool
+				if err := json.Unmarshal(raw, &enabled); err != nil {
+					return "", fmt.Errorf("%s must be a boolean", field)
+				}
+				if enabled {
+					flagName := field
+					if field == "no_notify" {
+						flagName = "no-notify"
+					}
+					argv = append(argv, "--"+flagName)
+				}
+			}
+		}
+		if raw, exists := args["wait_timeout_sec"]; exists {
+			var seconds int
+			if err := json.Unmarshal(raw, &seconds); err != nil {
+				return "", errors.New("wait_timeout_sec must be an integer")
+			}
+			argv = append(argv, "--wait-timeout-sec", fmt.Sprint(seconds))
 		}
 		var buf bytes.Buffer
 		if err := externalMutationCLI(argv, &buf); err != nil {

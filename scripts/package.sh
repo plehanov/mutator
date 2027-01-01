@@ -12,7 +12,7 @@ trap 'rm -rf -- "$STAGE"' EXIT
 mkdir -p "$STAGE/$NAME/bin" "$STAGE/$NAME/scripts"
 cp "$ROOT/bin/mutator" "$STAGE/$NAME/bin/"
 cp "$ROOT/scripts/install.sh" "$STAGE/$NAME/scripts/"
-cp "$ROOT/README.md" "$ROOT/AUTHORS.md" "$STAGE/$NAME/"
+cp "$ROOT/README.md" "$ROOT/AUTHORS.md" "$ROOT/Makefile" "$STAGE/$NAME/"
 # Фильтры применяются до копирования: окружение может создать метаданные внутри примеров.
 tar -C "$ROOT" --exclude=.git --exclude=.opencode --exclude=.agents \
   --exclude=.local --exclude=AGENTS.md --exclude=__pycache__ --exclude=work --exclude=out \

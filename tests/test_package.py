@@ -25,7 +25,7 @@ class PackageTest(unittest.TestCase):
             go = root / "fixture-go"
             go.write_text("#!/bin/sh\nprintf 'amd64\\n'\n")
             go.chmod(0o755)
-            for name in ("README.md", "AUTHORS.md"):
+            for name in ("README.md", "AUTHORS.md", "Makefile"):
                 (root / name).write_text("public\n")
             for name in ("docs", "integrations/skills/mutator", "examples/basic",
                          "examples/mutation", "examples/external-engine", "examples/python"):

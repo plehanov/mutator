@@ -6,7 +6,7 @@ Mutator запускает тесты, сборки и пакетную обра
 
 Автор: **Takamura** · [plehanov](https://github.com/plehanov) · plehanov.v@gmail.com.
 
-Версия в разработке: **0.2.0-dev**, форматы конфигов `version: 1`. Последний опубликованный тег — `v0.1.0-beta.1`. Экспериментальный мутационный комплект ещё не выпускался отдельным релизом. Проверенные возможности и ограничения описаны в [документации проверок](docs/verification.md).
+Предварительная версия: **0.2.0-beta.1**, форматы конфигов `version: 1`, тег `v0.2.0-beta.1`. Это не заявление о промышленной стабильности. Проверенные возможности и ограничения описаны в [документации проверок](docs/verification.md).
 
 ## Попробовать без своего проекта
 
@@ -105,6 +105,15 @@ python3 examples/mutation/run.py --binary ./bin/mutator --prepare-only
 
 Существующий движок можно подключить через [общий JSON-мост](docs/external-engine.md). Он получает явный список мутантов, требует M0 и возвращает статусы проверок через обычные сценарии в том же workspace. Определения мутантов и правила проекта остаются у клиента.
 
+Полный цикл внешнего движка выполняется одним `run-external`. Для фона доступны HTTP callback и команда с JSON в stdin. В Makefile есть короткие цели:
+
+```bash
+make mutation-run WORKSPACE=/srv/checks ENGINE_CONFIG=/srv/project/engine.json MUTANTS=change-a,change-b
+make mutation-background WORKSPACE=/srv/checks ENGINE_CONFIG=/srv/project/engine.json MUTANTS=change-a,change-b NOTIFY_CONFIG=/srv/client/notify.json
+```
+
+Список `MUTANTS` обязателен. Сбой доставки не меняет результат тестов, а повторная отправка уведомления не перезапускает движок. [Уведомления, ожидание и все цели Makefile](docs/notifications.md).
+
 ### Основная установка
 
 ```bash
@@ -120,6 +129,7 @@ mutator version
 - [Настройка своего проекта](docs/project-setup.md)
 - [Мутационный комплект: установка, планы, M0 и результаты](docs/mutation.md)
 - [Подключение существующего движка и разбор неуспехов](docs/external-engine.md)
+- [Один вызов, фон, уведомления и Makefile](docs/notifications.md)
 - [Конфиги, группы, инструменты и результаты](docs/configuration.md)
 - [Сценарии, CLI, Python и коды завершения](docs/clients.md)
 - [MCP и skill](docs/mcp.md)

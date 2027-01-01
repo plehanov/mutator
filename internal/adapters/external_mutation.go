@@ -25,6 +25,11 @@ func externalMutationCLI(args []string, out io.Writer) error {
 	config := f.String("config", "", "external-engine bridge configuration")
 	mutants := f.String("mutants", "", "explicit comma-separated mutant IDs")
 	runPath := f.String("run", "", "prepared external run (report-external only)")
+	detach := f.Bool("detach", false, "run an external scenario in a local background monitor")
+	notify := f.String("notify", "", "notification config: webhook or absolute command")
+	noNotify := f.Bool("no-notify", false, "explicitly store completion without delivering a notification")
+	waitTimeout := f.Int("wait-timeout-sec", 86400, "scenario/wait timeout (1..604800 seconds)")
+	_ = f.Bool("json", true, "JSON output")
 	if err := f.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -34,11 +39,32 @@ func externalMutationCLI(args []string, out io.Writer) error {
 	if f.NArg() != 0 {
 		return errors.New("unexpected positional arguments")
 	}
-	if args[0] == "report-external" {
-		if *runPath == "" || *config != "" || *mutants != "" {
-			return errors.New("report-external requires --run, not --config or --mutants")
+	if *waitTimeout < 1 || *waitTimeout > 604800 || (*notify != "" && *noNotify) {
+		return errors.New("invalid wait timeout or conflicting --notify/--no-notify")
+	}
+	if args[0] == "report-external" || args[0] == "wait-external" || args[0] == "notify-external" {
+		if *runPath == "" || *config != "" || *mutants != "" || *detach || *noNotify {
+			return errors.New("report/wait/notify-external requires --run, not --config, --mutants or --detach")
+		}
+		if args[0] == "notify-external" {
+			if *notify == "" {
+				return errors.New("notify-external requires --notify CONFIG; checks are never rerun")
+			}
+			return retryExternalNotification(*runPath, *notify, out)
+		}
+		if *notify != "" {
+			return errors.New("--notify is only valid for run-external or notify-external")
+		}
+		if args[0] == "wait-external" {
+			return waitExternalCLI(*workspace, *runPath, *waitTimeout, out)
 		}
 		return externalMutationReportCLI(*workspace, *runPath, out)
+	}
+	if args[0] != "run-external" && (*detach || *notify != "" || *noNotify) {
+		return errors.New("notification and detach options require run-external")
+	}
+	if *detach && *notify == "" && !*noNotify {
+		return errors.New("--detach requires --notify CONFIG or explicit --no-notify; a saved file is not a delivered notification")
 	}
 	if *config == "" || *runPath != "" {
 		return errors.New("--config and explicit --mutants are required; no positional arguments")
@@ -62,6 +88,14 @@ func externalMutationCLI(args []string, out io.Writer) error {
 	}
 	if p.Resources.MemoryMiB > c.MemoryMiB {
 		return errors.New("external engine memory exceeds pool budget; include all internal workers")
+	}
+	var notification *domain.NotificationConfig
+	if *notify != "" {
+		loaded, err := infrastructure.LoadNotificationConfig(*notify)
+		if err != nil {
+			return err
+		}
+		notification = &loaded
 	}
 	if args[0] == "validate-external" {
 		return json.NewEncoder(out).Encode(map[string]any{
@@ -110,9 +144,16 @@ func externalMutationCLI(args []string, out io.Writer) error {
 		return err
 	}
 	s := Scenario{Version: 1, Batch: batch, Catalog: catalogPath,
-		Selection: Selection{Tests: []string{"external-mutants"}}, WaitTimeoutSec: 86400}
+		Selection: Selection{Tests: []string{"external-mutants"}}, WaitTimeoutSec: *waitTimeout}
+	if *detach {
+		// Срок ожидания короткого клиента не должен завершать фоновое наблюдение.
+		s.WaitTimeoutSec = 604800
+	}
 	if err := publishJSON(scenarioPath, s); err != nil {
 		return err
+	}
+	if args[0] == "run-external" {
+		return startExternalRun(ws, run, *detach, notification, out)
 	}
 	return json.NewEncoder(out).Encode(map[string]any{
 		"version": 1, "workspace": ws, "run": run, "batch": batch,
@@ -130,32 +171,60 @@ type externalFinalReport struct {
 	Log             string                         `json:"log,omitempty"`
 	Counts          map[string]int64               `json:"counts"`
 	EngineReport    *domain.ExternalMutationReport `json:"engine_report,omitempty"`
+	Workspace       string                         `json:"workspace,omitempty"`
+	Batch           string                         `json:"batch,omitempty"`
+	Run             string                         `json:"run,omitempty"`
+	Report          string                         `json:"report,omitempty"`
+	ReportURI       string                         `json:"report_uri,omitempty"`
+	Completion      string                         `json:"completion,omitempty"`
+	Notification    *domain.NotificationDelivery   `json:"notification,omitempty"`
+	Note            string                         `json:"note,omitempty"`
+	MonitorPID      int                            `json:"monitor_pid,omitempty"`
 }
 
 func externalMutationReportCLI(workspace, run string, out io.Writer) error {
-	ws, err := filepath.Abs(workspace)
+	report, err := readExternalFinalReport(workspace, run)
 	if err != nil {
 		return err
+	}
+	if err := saveExternalFinalReport(report); err != nil {
+		return err
+	}
+	return emitExternalFinalReport(report, out)
+}
+
+func readExternalFinalReport(workspace, run string) (externalFinalReport, error) {
+	report := externalFinalReport{Version: 1, ExecutionStatus: "pending", Counts: map[string]int64{}}
+	ws, err := filepath.Abs(workspace)
+	if err != nil {
+		return report, err
 	}
 	run, err = filepath.Abs(run)
 	if err != nil {
-		return err
+		return report, err
 	}
 	var request infrastructure.ExternalMutationRequest
 	if err := decodeFile(filepath.Join(run, "request.json"), &request); err != nil {
-		return err
+		return report, err
 	}
 	if request.Version != 1 || !domain.SafeID(request.Batch) {
-		return errors.New("invalid external mutation request")
+		return report, errors.New("invalid external mutation request")
 	}
 	c, err := loadConfig(filepath.Join(ws, "configs", "host.json"))
 	if err != nil {
-		return err
+		return report, err
+	}
+	report.Workspace, report.Batch, report.Run = ws, request.Batch, run
+	report.Report = filepath.Join(run, "summary.json")
+	report.ReportURI = externalReportURI(report.Report)
+	report.Completion = filepath.Join(run, "completion.json")
+	var delivery domain.NotificationDelivery
+	if err := decodeFile(filepath.Join(run, "notification.json"), &delivery); err == nil {
+		report.Notification = &delivery
 	}
 	state, err := loadState(c.StateDir)
-	report := externalFinalReport{Version: 1, ExecutionStatus: "pending", Counts: map[string]int64{}}
 	if err != nil && !os.IsNotExist(err) {
-		return err
+		return report, err
 	}
 	if state != nil {
 		if entry := state.Entries[request.Batch+".external-mutants"]; entry != nil {
@@ -189,20 +258,25 @@ func externalMutationReportCLI(workspace, run string, out io.Writer) error {
 			}
 		}
 	}
+	if !report.Complete {
+		report.Note = "Execution is not complete; success is meaningful only when complete=true."
+	}
+	return report, nil
+}
+
+func saveExternalFinalReport(report externalFinalReport) error {
 	b, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := atomicBytes(filepath.Join(run, "summary.json"), append(b, '\n')); err != nil {
-		return err
-	}
+	return atomicBytes(report.Report, append(b, '\n'))
+}
+
+func emitExternalFinalReport(report externalFinalReport, out io.Writer) error {
 	if err := json.NewEncoder(out).Encode(report); err != nil {
 		return err
 	}
-	if !report.Complete {
-		return &CommandError{Code: 3, Message: "external mutation execution not complete"}
-	}
-	if !report.Success {
+	if report.Complete && !report.Success {
 		return &CommandError{Code: 1, Message: "external mutation checks unsuccessful"}
 	}
 	return nil

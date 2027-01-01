@@ -21,11 +21,14 @@
 
 ```json
 {
+  "$schema": "https://opencode.ai/config.json",
   "mcp": {
-    "mutator": {
-      "type": "local",
-      "command": ["/opt/mutator/bin/mutator", "mcp"],
-      "enabled": true
+    "servers": {
+      "mutator": {
+        "type": "local",
+        "command": ["/opt/mutator/bin/mutator", "mcp"],
+        "disabled": false
+      }
     }
   }
 }
@@ -72,9 +75,11 @@ python3 examples/basic/run.py --prepare-only --workspace /tmp/mutator-demo
 
 ## Инструменты
 
-В версии разработки 0.2.0-dev доступны `mutator_mutation_validate`, `mutator_mutation_prepare`, `mutator_mutation_report`. Они проверяют план клиента, готовят сценарий с обязательным M0 и формируют отчёт о мутантах. Выполнение запускается через `mutator_scenario`. [Контракт и ограничения](mutation.md#mcp).
+В предварительной версии 0.2.0-beta.1 доступны `mutator_mutation_validate`, `mutator_mutation_prepare`, `mutator_mutation_report`. Они проверяют план клиента, готовят сценарий с обязательным M0 и формируют отчёт о мутантах. Выполнение запускается через `mutator_scenario`. [Контракт и ограничения](mutation.md#mcp).
 
 Для самостоятельного движка клиента: `mutator_mutation_external_validate`, `mutator_mutation_external_prepare`, `mutator_mutation_external_report`. Они используют JSON-мост и не требуют переносить код движка в Mutator. [Порядок подключения и смысл неуспеха](external-engine.md).
+
+Полный цикл доступен через `mutator_mutation_external_run`. Для фона передайте `detach: true` и путь `notify` к HTTP/command callback либо явно откажитесь от доставки через `no_notify: true`. Статус незавершённого запуска возвращается без ошибки MCP. `mutator_mutation_external_wait` ждёт существующий запуск, `mutator_mutation_external_notify` повторяет только доставку сохранённого события. [Параметры и ограничения уведомлений](notifications.md#mcp).
 
 Для каждого stdio-соединения клиент может запустить отдельный небольшой MCP-процесс. Пулы выполнения при этом не дублируются: на пользователя работает один ресурсный контроллер. После замены бинарника уже запущенные MCP-процессы сохраняют прежнюю версию до переподключения.
 

@@ -20,7 +20,7 @@ import (
 	"github.com/plehanov/mutator/internal/infrastructure"
 )
 
-var version = "0.2.0-dev"
+var version = "0.2.0-beta.1"
 
 func CLI(args []string, out io.Writer) error {
 	if len(args) == 0 {
@@ -35,6 +35,9 @@ func CLI(args []string, out io.Writer) error {
 	}
 	if action == "__external-mutation-worker" {
 		return externalMutationWorkerCLI(args[1:], out)
+	}
+	if action == "__external-mutation-monitor" {
+		return externalMonitorCLI(args[1:], out)
 	}
 	if action == "__exec" {
 		return infrastructure.LaunchPinned(args[1:])
