@@ -1,9 +1,11 @@
 /bin/
+/dist/
 /.local/
 /out/
 *.test
 coverage.out
 /.opencode/
+**/.opencode/
 /examples/basic/work/
 __pycache__/
 AGENTS.md

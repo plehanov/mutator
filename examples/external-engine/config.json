@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "command": ["@python", "engine.py"],
+  "dir": ".",
+  "source_policy": "engine_managed",
+  "workspace_mode": "exclusive",
+  "resources": {
+    "cores": 1,
+    "threads": 1,
+    "memory_mib": 64,
+    "pids": 32,
+    "timeout_sec": 60
+  }
+}

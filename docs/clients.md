@@ -33,6 +33,10 @@ Mutator проверяет выборку, сохраняет снимок, от
   "statuses": {"succeeded": 4},
   "counts": {"checks_passed": 4},
   "failures": [],
+  "artifacts_dir": "/srv/checks/out/artifacts",
+  "logs": {
+    "checks-42.unit-tests": "/srv/checks/out/artifacts/checks-42.unit-tests/attempt-1/output.log"
+  },
   "report_json": "/srv/checks/out/scenarios/checks-42/report.json",
   "report_markdown": "/srv/checks/out/scenarios/checks-42/report.md",
   "heuristics": "/srv/checks/out/scenarios/checks-42/heuristics.json"
@@ -40,6 +44,20 @@ Mutator проверяет выборку, сохраняет снимок, от
 ```
 
 При ошибке конфигурации итогового JSON может не быть: причина в stderr. При истечении ожидания выводится `finished: false`, а работающие задачи **не отменяются**.
+
+### Где логи и как повторять дельту
+
+`artifacts_dir` — корень артефактов текущего `state_dir`, `logs` — точные пути логов задач, для которых уже была попытка запуска. Это карта путей, а не содержимое логов. Для каждой неуспешной задачи путь также есть в `failures[].log`.
+
+По умолчанию лог: `<workspace>/out/artifacts/<batch>.<job>/attempt-N/output.log`. Если `state_dir` изменён, используйте возвращённые пути, а не предполагайте `out/`. Сводки сценария лежат отдельно, в `<state_dir>/scenarios/<batch>/`; подпапки `jobs/*.log` там нет.
+
+```bash
+mutator logs --workspace /srv/checks --id checks-42.unit-tests --tail-bytes 16384
+```
+
+Для нового состава создайте новый сценарий или выборку в существующем настроенном workspace. При необходимости передайте другой `catalog` в сценарии. Новый workspace на каждую дельту не нужен; не переинициализируйте рабочие конфиги.
+
+Статус `failed` означает неуспешную команду, не обязательно сбой самого пула. Для мутантов различайте выжившие, ошибки сборки и инфраструктурные ошибки по предметному отчёту адаптера. Не объявляйте проблемный шард успешным только потому, что его неуспех ожидался. [Готовый мост существующего движка](external-engine.md).
 
 ### Коды завершения сценария
 

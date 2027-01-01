@@ -1,7 +1,7 @@
 GO ?= go
 export GOMAXPROCS ?= 1
 
-.PHONY: build test-tools test test-python race vet check install
+.PHONY: build test-tools test test-python race vet check install dist
 
 build:
 	CGO_ENABLED=0 $(GO) build -p 1 -trimpath -ldflags="-s -w" -o bin/mutator ./cmd/mutator
@@ -25,3 +25,6 @@ check: test test-python vet
 
 install: build
 	bash scripts/install.sh
+
+dist: build
+	bash scripts/package.sh

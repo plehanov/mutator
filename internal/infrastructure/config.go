@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 
 	"github.com/plehanov/mutator/internal/domain"
 )
@@ -20,6 +22,13 @@ func decodeFile(path string, dst any) error {
 	d := json.NewDecoder(io.LimitReader(f, 64*1024*1024+1))
 	d.DisallowUnknownFields()
 	if err := d.Decode(dst); err != nil {
+		var typeError *json.UnmarshalTypeError
+		if _, catalog := dst.(*domain.Catalog); catalog && errors.As(err, &typeError) &&
+			(strings.TrimPrefix(typeError.Field, "Catalog.") == "groups" ||
+				typeError.Type == reflect.TypeOf(domain.Selection{})) {
+			return fmt.Errorf("%s: catalog.groups must be an object mapping group names to selection objects; example: "+
+				`{"groups":{"smoke":{"tests":["job-a"]}}}; arrays are not group definitions: %w`, path, err)
+		}
 		return fmt.Errorf("%s: %w", path, err)
 	}
 	var extra any
