@@ -35,8 +35,18 @@ python3 examples/basic/run.py
 
 ## Как подключить свои задачи
 
+**Установка Mutator не создаёт интеграцию проекта.** Она устанавливает CLI и общие файлы интеграции; регистрацию MCP выполняют отдельно. Для каждого проекта клиент готовит рабочую папку с командами и ресурсами.
+
+Из корня своего проекта:
+
+```bash
+mutator init --workspace "$PWD/.mutator"
+```
+
+Это создаёт только шаблоны `configs/host.json` и `configs/catalog.json`. Начальная команда `/usr/bin/true` — заглушка, не проверка проекта. Замените её своими командами, настройте ресурсы и пути инструментов, затем создайте сценарий.
+
 ```text
-ваш workspace/
+ваш проект/.mutator/
   configs/host.json       ресурсы машины и пути к инструментам
   configs/catalog.json    команды, группы, метки и зависимости
   scenario.json           что выполнить сейчас
@@ -44,8 +54,13 @@ python3 examples/basic/run.py
 ```
 
 ```bash
-mutator scenario --workspace /srv/checks --scenario /srv/checks/scenario.json --json
+mutator validate --workspace "$PWD/.mutator" --group smoke --json
+mutator scenario --workspace "$PWD/.mutator" --scenario "$PWD/.mutator/scenario.json" --json
 ```
+
+Команды выполняются из корня проекта; `smoke` — группа из вашего каталога. `validate` не запускает тесты и не доказывает готовность cgroups. Клиенту передают абсолютные пути к workspace и сценарию; искать `host.json` по всему диску не нужно.
+
+**[Настройка проекта по шагам: готовый каталог, сценарий, CLI и MCP](docs/project-setup.md).**
 
 | Что задаёт клиент | Что делает Mutator |
 |---|---|
@@ -85,6 +100,7 @@ mutator version
 
 - [Автономный пример и назначение каждого конфига](examples/basic/README.md)
 - [Установка и cgroups](docs/install.md)
+- [Настройка своего проекта](docs/project-setup.md)
 - [Конфиги, группы, инструменты и результаты](docs/configuration.md)
 - [Сценарии, CLI, Python и коды завершения](docs/clients.md)
 - [MCP и skill](docs/mcp.md)
