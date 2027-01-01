@@ -11,10 +11,10 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/plehanov/mutator/internal/domain"
@@ -33,15 +33,26 @@ type PreparedMutation struct {
 	Plan        domain.MutationPlan `json:"plan"`
 	Selected    []string            `json:"selected"`
 	Files       []MutationFile      `json:"files"`
+	ToolHashes  map[string]string   `json:"tool_hashes,omitempty"`
 }
 
 type MutationResult struct {
-	ID       string   `json:"id"`
-	Status   string   `json:"status"`
-	Test     string   `json:"test,omitempty"`
-	ExitCode int      `json:"exit_code"`
-	Reason   string   `json:"reason,omitempty"`
-	TestsRun []string `json:"tests_run,omitempty"`
+	ID          string   `json:"id"`
+	Status      string   `json:"status"`
+	Test        string   `json:"test,omitempty"`
+	ExitCode    int      `json:"exit_code"`
+	Reason      string   `json:"reason,omitempty"`
+	TestsRun    []string `json:"tests_run,omitempty"`
+	ProfilesRun []string `json:"profiles_run,omitempty"`
+	FailureKind string   `json:"failure_kind,omitempty"`
+	CacheHits   int      `json:"cache_hits"`
+	CacheMisses int      `json:"cache_misses"`
+	CopySec     float64  `json:"copy_sec"`
+	BuildSec    float64  `json:"build_sec"`
+	TestSec     float64  `json:"test_sec"`
+	DurationSec float64  `json:"duration_sec,omitempty"`
+	PeakMiB     int64    `json:"peak_mib,omitempty"`
+	CPUUsec     *int64   `json:"cpu_usec,omitempty"`
 }
 
 func mutationHash(b []byte) string {
@@ -54,18 +65,28 @@ func mutationRead(root, relative string) ([]byte, fs.FileMode, error) {
 	if !domain.MutationRelativePath(relative) {
 		return nil, 0, errors.New("unsafe mutation file path")
 	}
-	current := root
+	parent, err := syscall.Open(root, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, 0, err
+	}
 	parts := strings.Split(relative, "/")
 	for i, part := range parts {
-		current = filepath.Join(current, part)
-		info, err := os.Lstat(current)
-		if err != nil {
-			return nil, 0, err
+		flags := syscall.O_RDONLY | syscall.O_NOFOLLOW | syscall.O_CLOEXEC | syscall.O_NONBLOCK
+		if i < len(parts)-1 {
+			flags |= syscall.O_DIRECTORY
 		}
-		if info.Mode()&os.ModeSymlink != 0 || (i < len(parts)-1 && !info.IsDir()) {
-			return nil, 0, fmt.Errorf("symlink or non-directory component: %s", relative)
+		fd, err := syscall.Openat(parent, part, flags, 0)
+		_ = syscall.Close(parent)
+		if err != nil {
+			return nil, 0, &os.PathError{Op: "openat", Path: relative, Err: err}
 		}
 		if i == len(parts)-1 {
+			file := os.NewFile(uintptr(fd), relative)
+			defer file.Close()
+			info, err := file.Stat()
+			if err != nil {
+				return nil, 0, err
+			}
 			if !info.Mode().IsRegular() {
 				return nil, 0, fmt.Errorf("not a regular file: %s", relative)
 			}
@@ -73,9 +94,13 @@ func mutationRead(root, relative string) ([]byte, fs.FileMode, error) {
 			if info.Size() > 64*domain.MiB {
 				return nil, 0, fmt.Errorf("mutation file exceeds 64 MiB: %s", relative)
 			}
-			b, err := os.ReadFile(current)
+			b, err := io.ReadAll(io.LimitReader(file, 64*domain.MiB+1))
+			if int64(len(b)) > 64*domain.MiB {
+				return nil, 0, fmt.Errorf("mutation file grew beyond 64 MiB: %s", relative)
+			}
 			return b, info.Mode().Perm(), err
 		}
+		parent = fd
 	}
 	return nil, 0, errors.New("empty mutation path")
 }
@@ -116,6 +141,15 @@ func LoadMutationPlan(path string, selected []string, c Config) (domain.Mutation
 	if err := decodeFile(path, &p); err != nil {
 		return p, err
 	}
+	if c.MutationDefaultResources != nil {
+		p.Resources = *c.MutationDefaultResources
+	}
+	for id, profile := range p.Profiles {
+		if resources, ok := c.MutationProfileResources[id]; ok {
+			profile.Resources = &resources
+			p.Profiles[id] = profile
+		}
+	}
 	if err := domain.ValidateMutationPlan(p, selected); err != nil {
 		return p, err
 	}
@@ -131,24 +165,51 @@ func LoadMutationPlan(path string, selected []string, c Config) (domain.Mutation
 		return p, err
 	}
 	r := p.Resources
-	resolve := func(command []string) ([]string, error) {
+	resolve := func(command []string, r domain.MutationResources) ([]string, error) {
 		j := Job{Version: 1, ID: "mutation-check", Profile: "mutation-v1",
 			Command: command, Dir: p.Source, Cores: r.Cores, Threads: r.Threads,
 			MemoryMiB: r.MemoryMiB, Pids: r.Pids, TimeoutSec: r.TimeoutSec, Env: p.Env}
 		resolved, _, err := resolveTools(c, j, "", nil)
+		if err != nil {
+			return nil, err
+		}
+		for i := 1; i < len(command); i++ {
+			if strings.Contains(command[i], "{{threads}}") || strings.Contains(command[i], "{{cores}}") {
+				resolved[i] = command[i]
+			}
+		}
 		return resolved, err
 	}
 	for i := range p.Build {
-		p.Build[i], err = resolve(p.Build[i])
+		p.Build[i], err = resolve(p.Build[i], r)
 		if err != nil {
 			return p, err
 		}
 	}
 	for i := range p.Tests {
-		p.Tests[i].Command, err = resolve(p.Tests[i].Command)
+		p.Tests[i].Command, err = resolve(p.Tests[i].Command, r)
 		if err != nil {
 			return p, err
 		}
+	}
+	for id, profile := range p.Profiles {
+		effective := domain.EffectiveMutationProfile(p, id)
+		for i := range profile.Build {
+			profile.Build[i], err = resolve(profile.Build[i], effective.Resources)
+			if err != nil {
+				return p, err
+			}
+		}
+		if profile.Cache != nil {
+			for i, tool := range profile.Cache.Tools {
+				resolved, err := resolve([]string{tool}, effective.Resources)
+				if err != nil {
+					return p, err
+				}
+				profile.Cache.Tools[i] = resolved[0]
+			}
+		}
+		p.Profiles[id] = profile
 	}
 	return p, nil
 }
@@ -229,20 +290,27 @@ func mutationAnchors(p domain.MutationPlan, selected []string, files []MutationF
 	}
 	for _, id := range selected {
 		m, _ := domain.FindMutation(p, id)
+		contents := map[string]string{}
 		for _, edit := range m.Edits {
 			if !included[edit.Path] {
 				return fmt.Errorf("%s: edited file is not included: %s", id, edit.Path)
 			}
-			b, _, err := mutationRead(p.Source, edit.Path)
-			if err != nil {
-				return err
+			s, exists := contents[edit.Path]
+			if !exists {
+				b, _, err := mutationRead(p.Source, edit.Path)
+				if err != nil {
+					return err
+				}
+				s = string(b)
 			}
-			if _, err := domain.ApplyMutation(string(b), edit); err != nil {
+			changed, err := domain.ApplyMutation(s, edit)
+			if err != nil {
 				return fmt.Errorf("%s %s: %w", id, edit.Path, err)
 			}
+			contents[edit.Path] = changed
 		}
 	}
-	return nil
+	return validateMutationCaches(p, files)
 }
 
 func ValidateMutationInputs(p domain.MutationPlan, selected []string) (int, error) {
@@ -310,7 +378,11 @@ func PrepareMutation(p domain.MutationPlan, selected []string, destination, batc
 		return prepared, errors.New("source changed during snapshot preparation")
 	}
 	prepared.Files = files
-	fingerprint, err := mutationFingerprint(p, files)
+	prepared.ToolHashes, err = mutationToolHashes(p)
+	if err != nil {
+		return prepared, err
+	}
+	fingerprint, err := mutationFingerprint(p, files, prepared.ToolHashes)
 	if err != nil {
 		return prepared, err
 	}
@@ -344,18 +416,19 @@ func ReadPreparedMutation(run string) (PreparedMutation, error) {
 	if p.Version != 1 || !domain.SafeID(p.Batch) || len(p.Files) == 0 {
 		return p, errors.New("invalid prepared mutation")
 	}
-	fingerprint, err := mutationFingerprint(p.Plan, p.Files)
+	fingerprint, err := mutationFingerprint(p.Plan, p.Files, p.ToolHashes)
 	if err != nil || fingerprint != p.Fingerprint {
 		return p, errors.New("prepared mutation fingerprint mismatch")
 	}
 	return p, domain.ValidateMutationPlan(p.Plan, p.Selected)
 }
 
-func mutationFingerprint(plan domain.MutationPlan, files []MutationFile) (string, error) {
+func mutationFingerprint(plan domain.MutationPlan, files []MutationFile, tools map[string]string) (string, error) {
 	b, err := json.Marshal(struct {
 		Plan  domain.MutationPlan `json:"plan"`
 		Files []MutationFile      `json:"files"`
-	}{plan, files})
+		Tools map[string]string   `json:"tools,omitempty"`
+	}{plan, files, tools})
 	if err != nil {
 		return "", err
 	}
@@ -385,6 +458,7 @@ func ExecuteMutation(run, id string, out io.Writer) (MutationResult, error) {
 		}
 	}
 	source := filepath.Join(run, "tasks", id, "source")
+	copyStarted := time.Now()
 	if err := os.Mkdir(source, 0700); err != nil {
 		return result, err
 	}
@@ -424,78 +498,8 @@ func ExecuteMutation(run, id string, out io.Writer) (MutationResult, error) {
 			return result, err
 		}
 	}
-	execute := func(command []string) (int, error) {
-		fmt.Fprintf(out, "COMMAND %q\n", command)
-		cmd := exec.Command(command[0], command[1:]...)
-		cmd.Dir, cmd.Stdout, cmd.Stderr = source, out, out
-		for _, value := range os.Environ() {
-			// Результат адаптера записывает только движок, не дочерний тест.
-			if !strings.HasPrefix(value, "MUTATOR_RESULT_FILE=") {
-				cmd.Env = append(cmd.Env, value)
-			}
-		}
-		if err := cmd.Run(); err != nil {
-			var exit *exec.ExitError
-			if errors.As(err, &exit) {
-				return exit.ExitCode(), nil
-			}
-			return -1, err
-		}
-		return 0, nil
-	}
-	for _, command := range prepared.Plan.Build {
-		code, err := execute(command)
-		if err != nil || code != 0 {
-			result.Status, result.ExitCode = "build_error", code
-			if err != nil {
-				result.Status, result.Reason = "infrastructure_error", err.Error()
-			}
-			return result, nil
-		}
-	}
-	for _, test := range prepared.Plan.Tests {
-		if id != "M0" && len(mutant.Tests) > 0 {
-			matches := false
-			for _, s := range mutant.Tests {
-				matches = matches || s == test.ID
-			}
-			if !matches {
-				continue
-			}
-		}
-		code, err := execute(test.Command)
-		result.TestsRun = append(result.TestsRun, test.ID)
-		result.ExitCode, result.Test = code, test.ID
-		if err != nil {
-			result.Reason = err.Error()
-			return result, nil
-		}
-		if code == 0 {
-			continue
-		}
-		if id == "M0" {
-			result.Status = "control_failed"
-			return result, nil
-		}
-		for _, allowed := range test.KillExitCodes {
-			if code == allowed {
-				result.Status = "killed"
-				return result, nil
-			}
-		}
-		result.Status = "test_error"
-		return result, nil
-	}
-	result.Test, result.ExitCode = "", 0
-	switch {
-	case id == "M0":
-		result.Status = "baseline_clean"
-	case mutant.Equivalent:
-		result.Status = "equivalent"
-	default:
-		result.Status = "survived"
-	}
-	return result, nil
+	result.CopySec = time.Since(copyStarted).Seconds()
+	return executeMutationProfiles(run, source, prepared, mutant, result, out)
 }
 
 func SaveMutationResult(run string, result MutationResult) error {

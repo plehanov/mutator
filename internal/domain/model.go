@@ -6,24 +6,26 @@ import "time"
 const MiB int64 = 1024 * 1024
 
 type Config struct {
-	Version          int                  `json:"version"`
-	StateDir         string               `json:"state_dir"`
-	CgroupParent     string               `json:"cgroup_parent"`
-	AffinityMode     string               `json:"affinity_mode"`
-	MemoryMiB        int64                `json:"memory_mib"`
-	SystemReserveMiB int64                `json:"system_reserve_mib"`
-	ReserveCores     int                  `json:"reserve_cores"`
-	MaxParallel      int                  `json:"max_parallel"`
-	InitialParallel  int                  `json:"initial_parallel"`
-	TuneWindowSec    int                  `json:"tune_window_sec"`
-	MaxCoreBusy      float64              `json:"max_core_busy_percent"`
-	MaxCPUBusy       float64              `json:"max_cpu_busy_percent"`
-	MaxMemoryPSI     float64              `json:"max_memory_psi_avg10"`
-	PollMS           int                  `json:"poll_ms"`
-	LogLimitMiB      int64                `json:"log_limit_mib"`
-	ExitWhenIdle     bool                 `json:"exit_when_idle"`
-	Tools            Toolchain            `json:"tools"`
-	Toolchains       map[string]Toolchain `json:"toolchains,omitempty"`
+	Version                  int                          `json:"version"`
+	StateDir                 string                       `json:"state_dir"`
+	CgroupParent             string                       `json:"cgroup_parent"`
+	AffinityMode             string                       `json:"affinity_mode"`
+	MemoryMiB                int64                        `json:"memory_mib"`
+	SystemReserveMiB         int64                        `json:"system_reserve_mib"`
+	ReserveCores             int                          `json:"reserve_cores"`
+	MaxParallel              int                          `json:"max_parallel"`
+	InitialParallel          int                          `json:"initial_parallel"`
+	TuneWindowSec            int                          `json:"tune_window_sec"`
+	MaxCoreBusy              float64                      `json:"max_core_busy_percent"`
+	MaxCPUBusy               float64                      `json:"max_cpu_busy_percent"`
+	MaxMemoryPSI             float64                      `json:"max_memory_psi_avg10"`
+	PollMS                   int                          `json:"poll_ms"`
+	LogLimitMiB              int64                        `json:"log_limit_mib"`
+	ExitWhenIdle             bool                         `json:"exit_when_idle"`
+	Tools                    Toolchain                    `json:"tools"`
+	Toolchains               map[string]Toolchain         `json:"toolchains,omitempty"`
+	MutationDefaultResources *MutationResources           `json:"mutation_default_resources,omitempty"`
+	MutationProfileResources map[string]MutationResources `json:"mutation_profile_resources,omitempty"`
 }
 
 type Toolchain struct {
@@ -85,6 +87,7 @@ type Entry struct {
 	ExitCode     int              `json:"exit_code"`
 	Cores        []Core           `json:"cores,omitempty"`
 	PeakMiB      int64            `json:"peak_mib"`
+	CPUUsec      *int64           `json:"cpu_usec,omitempty"`
 	LogTruncated bool             `json:"log_truncated"`
 	Counts       map[string]int64 `json:"counts,omitempty"`
 	RuntimeKey   string           `json:"runtime_key,omitempty"`
@@ -120,6 +123,7 @@ type Outcome struct {
 	Reason       string
 	ExitCode     int
 	PeakMiB      int64
+	CPUUsec      *int64
 	Truncated    bool
 	Counts       map[string]int64
 	CleanupError error

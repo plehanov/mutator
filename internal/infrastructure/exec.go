@@ -99,6 +99,15 @@ func executeJob(ctx context.Context, c Config, e Entry, cg string, fd *os.File, 
 			if peak, err := cgNumber(cg, "memory.peak"); err == nil {
 				o.PeakMiB = (peak + MiB - 1) / MiB
 			}
+			if stats, err := readText(filepath.Join(cg, "cpu.stat")); err == nil {
+				for _, line := range strings.Split(stats, "\n") {
+					var usage int64
+					if _, err := fmt.Sscanf(line, "usage_usec %d", &usage); err == nil && usage >= 0 {
+						o.CPUUsec = &usage
+						break
+					}
+				}
+			}
 			events, err := readText(filepath.Join(cg, "memory.events"))
 			if err == nil {
 				for _, line := range strings.Split(events, "\n") {

@@ -9,16 +9,34 @@ import (
 
 // MutationPlan описывает клиентский способ сборки и проверки, а не язык проекта.
 type MutationPlan struct {
-	Version        int               `json:"version"`
-	Source         string            `json:"source"`
-	Include        []string          `json:"include"`
-	Exclude        []string          `json:"exclude,omitempty"`
-	MaxSnapshotMiB int64             `json:"max_snapshot_mib,omitempty"`
-	Build          [][]string        `json:"build,omitempty"`
-	Tests          []MutationTest    `json:"tests"`
-	Mutants        []Mutation        `json:"mutants"`
-	Resources      MutationResources `json:"resources"`
-	Env            map[string]string `json:"env,omitempty"`
+	Version        int                        `json:"version"`
+	Source         string                     `json:"source"`
+	Include        []string                   `json:"include"`
+	Exclude        []string                   `json:"exclude,omitempty"`
+	MaxSnapshotMiB int64                      `json:"max_snapshot_mib,omitempty"`
+	Build          [][]string                 `json:"build,omitempty"`
+	Tests          []MutationTest             `json:"tests"`
+	Mutants        []Mutation                 `json:"mutants"`
+	Resources      MutationResources          `json:"resources"`
+	Env            map[string]string          `json:"env,omitempty"`
+	Profiles       map[string]MutationProfile `json:"profiles,omitempty"`
+}
+
+// MutationProfile выбирает данные исполнения, а не клиентский исполнитель.
+type MutationProfile struct {
+	Build     [][]string          `json:"build,omitempty"`
+	Tests     []string            `json:"tests"`
+	Resources *MutationResources  `json:"resources,omitempty"`
+	Env       map[string]string   `json:"env,omitempty"`
+	Cache     *MutationBuildCache `json:"cache,omitempty"`
+}
+
+// Cache — явный контракт доверенной герметичной сборки. В её cwd только Inputs.
+type MutationBuildCache struct {
+	Hermetic bool     `json:"hermetic"`
+	Inputs   []string `json:"inputs"`
+	Outputs  []string `json:"outputs"`
+	Tools    []string `json:"tools"`
 }
 
 type MutationResources struct {
@@ -30,9 +48,10 @@ type MutationResources struct {
 }
 
 type MutationTest struct {
-	ID            string   `json:"id"`
-	Command       []string `json:"command"`
-	KillExitCodes []int    `json:"kill_exit_codes"`
+	ID             string   `json:"id"`
+	Command        []string `json:"command"`
+	KillExitCodes  []int    `json:"kill_exit_codes"`
+	CrashExitCodes []int    `json:"crash_exit_codes,omitempty"`
 }
 
 type Mutation struct {
@@ -40,6 +59,7 @@ type Mutation struct {
 	Edits      []MutationEdit `json:"edits"`
 	Tests      []string       `json:"tests,omitempty"`
 	Equivalent bool           `json:"equivalent,omitempty"`
+	Profile    string         `json:"profile,omitempty"`
 }
 
 type MutationEdit struct {
@@ -88,10 +108,51 @@ func ValidateMutationPlan(p MutationPlan, selected []string) error {
 			return errors.New("tests require unique safe IDs, commands and explicit kill_exit_codes")
 		}
 		tests[t.ID] = true
-		for _, code := range t.KillExitCodes {
+		codes := map[int]bool{}
+		for _, code := range append(append([]int{}, t.KillExitCodes...), t.CrashExitCodes...) {
 			// Коды сигналов и типовые ошибки shell не доказывают провал проверки.
-			if code < 1 || code > 125 {
-				return errors.New("kill_exit_codes must be in 1..125")
+			if code < 1 || code > 125 || codes[code] {
+				return errors.New("test exit codes must be distinct and in 1..125")
+			}
+			codes[code] = true
+		}
+	}
+	for id, profile := range p.Profiles {
+		if !SafeID(id) || id == "M0" || len(profile.Tests) == 0 {
+			return errors.New("profiles require safe IDs and explicit nonempty tests")
+		}
+		seen := map[string]bool{}
+		for _, test := range profile.Tests {
+			if !tests[test] || seen[test] {
+				return fmt.Errorf("profile %s: unknown or duplicate test %s", id, test)
+			}
+			seen[test] = true
+		}
+		for _, command := range profile.Build {
+			if !commandOK(command) {
+				return fmt.Errorf("profile %s: invalid build command", id)
+			}
+		}
+		effective := EffectiveMutationProfile(p, id)
+		if err := validateMutationResources(effective.Resources, effective.Env); err != nil {
+			return fmt.Errorf("profile %s: %w", id, err)
+		}
+		if cache := profile.Cache; cache != nil {
+			if !cache.Hermetic || len(cache.Inputs) == 0 || len(cache.Outputs) == 0 ||
+				len(cache.Tools) == 0 || len(effective.Build) == 0 {
+				return fmt.Errorf("profile %s: cache requires hermetic=true, inputs, outputs, tools and build", id)
+			}
+			paths := map[string]bool{}
+			for _, name := range append(append([]string{}, cache.Inputs...), cache.Outputs...) {
+				if !MutationRelativePath(name) || paths[name] {
+					return fmt.Errorf("profile %s: unsafe or duplicate cache path %s", id, name)
+				}
+				paths[name] = true
+			}
+			for _, tool := range cache.Tools {
+				if tool == "" || strings.ContainsRune(tool, 0) {
+					return fmt.Errorf("profile %s: invalid cache tool", id)
+				}
 			}
 		}
 	}
@@ -101,17 +162,23 @@ func ValidateMutationPlan(p MutationPlan, selected []string) error {
 			return errors.New("mutants require unique safe IDs other than M0 and nonempty edits")
 		}
 		known[m.ID] = true
-		files := map[string]bool{}
-		for _, edit := range m.Edits {
-			if !MutationRelativePath(edit.Path) || edit.Before == "" || edit.Before == edit.After || files[edit.Path] {
-				return fmt.Errorf("%s: unsafe, duplicate-file, empty or no-op edit", m.ID)
+		if m.Profile != "" {
+			if _, ok := p.Profiles[m.Profile]; !ok {
+				return fmt.Errorf("%s: unknown profile %s", m.ID, m.Profile)
 			}
-			files[edit.Path] = true
+		}
+		for _, edit := range m.Edits {
+			if !MutationRelativePath(edit.Path) || edit.Before == "" || edit.Before == edit.After {
+				return fmt.Errorf("%s: unsafe, empty or no-op edit", m.ID)
+			}
 		}
 		seenTests := map[string]bool{}
 		for _, id := range m.Tests {
 			if !tests[id] || seenTests[id] {
 				return fmt.Errorf("%s: unknown or duplicate test %s", m.ID, id)
+			}
+			if m.Profile != "" && !containsMutationTest(p.Profiles[m.Profile].Tests, id) {
+				return fmt.Errorf("%s: test %s is outside profile", m.ID, id)
 			}
 			seenTests[id] = true
 		}
@@ -126,11 +193,20 @@ func ValidateMutationPlan(p MutationPlan, selected []string) error {
 		}
 		seen[id] = true
 	}
-	r := p.Resources
+	if err := validateMutationResources(p.Resources, p.Env); err != nil {
+		return err
+	}
+	if err := validateMutationResources(MutationControlResources(p, selected), p.Env); err != nil {
+		return fmt.Errorf("control run resources: %w", err)
+	}
+	return nil
+}
+
+func validateMutationResources(r MutationResources, env map[string]string) error {
 	return ValidateJob(Job{Version: 1, ID: "mutation-check", Profile: "mutation-v1",
 		Command: []string{"/usr/bin/true"}, Dir: "/",
 		Cores: r.Cores, Threads: r.Threads, MemoryMiB: r.MemoryMiB,
-		Pids: r.Pids, TimeoutSec: r.TimeoutSec, Env: p.Env})
+		Pids: r.Pids, TimeoutSec: r.TimeoutSec, Env: env})
 }
 
 // ApplyMutation требует ровно один якорь в исходном файле.

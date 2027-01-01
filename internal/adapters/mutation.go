@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"syscall"
 
 	"github.com/plehanov/mutator/internal/domain"
@@ -104,7 +105,7 @@ func mutationCLI(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if p.Resources.MemoryMiB > c.MemoryMiB {
+	if domain.MutationControlResources(p, selected).MemoryMiB > c.MemoryMiB {
 		return errors.New("mutation task memory exceeds pool budget")
 	}
 	if action == "validate" {
@@ -166,18 +167,51 @@ func prepareMutationScenario(c Config, p domain.MutationPlan, selected []string)
 	if err != nil {
 		return view, err
 	}
-	r := p.Resources
 	catalog := Catalog{Version: 1, Groups: map[string]Selection{}}
 	ids := append([]string{"M0"}, selected...)
 	for _, id := range ids {
-		profile := sha256.Sum256([]byte(prepared.Fingerprint + ":" + id))
+		m, _ := domain.FindMutation(p, id)
+		effective := domain.EffectiveMutationProfile(p, m.Profile)
+		if len(m.Tests) > 0 {
+			var tests []domain.MutationTest
+			for _, test := range effective.Tests {
+				if slices.Contains(m.Tests, test.ID) {
+					tests = append(tests, test)
+				}
+			}
+			effective.Tests = tests
+		}
+		r, env := effective.Resources, effective.Env
+		var profileData any = effective
+		if id == "M0" {
+			r, env = domain.MutationControlResources(p, selected), p.Env
+			controls := map[string]domain.MutationExecutionProfile{}
+			for _, name := range domain.SelectedMutationProfiles(p, selected) {
+				controls[name] = domain.EffectiveMutationProfile(p, name)
+			}
+			profileData = controls
+		}
+		// В ключе стоимости нет ID мутанта и batch: совместимые задания
+		// одного профиля накапливают общую историю, M0 остаётся отдельным.
+		keyData, err := json.Marshal(struct {
+			Control   bool
+			Execution any
+			Tools     map[string]string
+		}{id == "M0", profileData, prepared.ToolHashes})
+		if err != nil {
+			return view, err
+		}
+		profile := sha256.Sum256(keyData)
 		j := Job{Version: 1, ID: id, Profile: "mutation-" + hex.EncodeToString(profile[:12]),
 			Command: []string{exe, "__mutation-worker", "--run", run, "--id", id},
-			Dir:     filepath.Join(run, "tasks", id), Env: p.Env,
+			Dir:     filepath.Join(run, "tasks", id), Env: env,
 			Cores: r.Cores, Threads: r.Threads, MemoryMiB: r.MemoryMiB,
 			Pids: r.Pids, TimeoutSec: r.TimeoutSec}
 		if id != "M0" {
 			j.DependsOn = []string{"M0"}
+		}
+		if err := domain.ValidateJob(j); err != nil {
+			return view, err
 		}
 		catalog.Tests = append(catalog.Tests, j)
 	}
@@ -252,6 +286,13 @@ func writeMutationReport(workspace, run, baseline string, out io.Writer) error {
 			r = infrastructure.MutationResult{ID: id, Status: "infrastructure_error", Reason: resultErr.Error(), ExitCode: entry.ExitCode}
 		} else if entry.Status == "failed" && infrastructure.MutationSucceeded(r.Status) {
 			r.Status, r.Reason = "infrastructure_error", entry.Reason
+		}
+		if entry != nil {
+			r.PeakMiB = entry.PeakMiB
+			r.CPUUsec = entry.CPUUsec
+			if !entry.Started.IsZero() && !entry.Finished.IsZero() {
+				r.DurationSec = entry.Finished.Sub(entry.Started).Seconds()
+			}
 		}
 		report.Results[id] = r
 		report.Counts[r.Status]++

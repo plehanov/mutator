@@ -285,6 +285,7 @@ func (r *Runner) finish(o Outcome) error {
 	e := r.s.Entries[o.ID]
 	e.Status, e.Reason, e.ExitCode = o.Status, o.Reason, o.ExitCode
 	e.PeakMiB, e.LogTruncated, e.Counts = o.PeakMiB, o.Truncated, o.Counts
+	e.CPUUsec = o.CPUUsec
 	e.Finished = time.Now().UTC()
 	if r.controller != nil {
 		r.controller.Complete(domain.EntryKey(r.c, e), e.Status == "succeeded")
@@ -356,10 +357,7 @@ func (r *Runner) tick(ctx context.Context) error {
 			used[core.Key] = true
 		}
 	}
-	for _, e := range s.Ordered() {
-		if e.Status != "queued" {
-			continue
-		}
+	for _, e := range domain.ScheduleOrder(s) {
 		e.Reason = ""
 		if e.Job.Cores > len(r.cores) || e.Job.MemoryMiB > r.c.MemoryMiB {
 			e.Status, e.Reason, e.Finished = "rejected", "task exceeds pool capacity", time.Now().UTC()

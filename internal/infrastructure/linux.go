@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -147,8 +148,14 @@ func acquireLock(path string) (*os.File, error) {
 }
 
 func lockRoot() (string, error) {
-	home, err := os.UserHomeDir()
-	return filepath.Join(home, ".cache", "mutator", "locks"), err
+	account, err := user.LookupId(strconv.Itoa(os.Geteuid()))
+	if err != nil {
+		return "", fmt.Errorf("resolve resource lock account: %w", err)
+	}
+	if !filepath.IsAbs(account.HomeDir) {
+		return "", errors.New("resource lock account has no absolute home directory")
+	}
+	return filepath.Join(account.HomeDir, ".cache", "mutator", "locks"), nil
 }
 
 func sampleHost(prev HostSample) (HostSample, error) {
