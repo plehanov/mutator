@@ -74,19 +74,24 @@ func poolInventoryCLI(args []string, out io.Writer) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	ref, err := probeStand(ctx, config, config.Machines[reference])
+	ref, err := probeStand(ctx, config, config.Machines[reference], workload.Tasks)
 	if err != nil {
 		return fmt.Errorf("reference stand %s: %w", config.Reference, err)
 	}
 	input := domain.PoolPlanningInput{Version: 1, SnapshotKey: ref.SnapshotKey, ToolchainKey: ref.ToolchainKey,
-		RunnerVersion: ref.RunnerVersion, Tasks: workload.Tasks}
+		RunnerVersion: ref.RunnerVersion, TaskSnapshots: ref.TaskSnapshots, Tasks: workload.Tasks}
+	for _, task := range workload.Tasks {
+		if len(task.Inputs) != 0 && ref.TaskSnapshots[task.ID] == "" {
+			return fmt.Errorf("reference stand %s cannot verify inputs for %s: %s", config.Reference, task.ID, ref.TaskErrors[task.ID])
+		}
+	}
 	for i, m := range config.Machines {
 		node := ref
 		switch {
 		case m.Disabled:
 			node = domain.PoolNode{ID: m.ID}
 		case i != reference:
-			node, err = probeStand(ctx, config, m)
+			node, err = probeStand(ctx, config, m, workload.Tasks)
 			if err != nil {
 				node = domain.PoolNode{ID: m.ID, ProbeError: err.Error()}
 			}
@@ -123,9 +128,9 @@ func safePoolPath(s string) bool {
 	return filepath.IsAbs(s) && !strings.ContainsAny(s, "\x00\r\n")
 }
 
-func probeStand(ctx context.Context, config poolAccessConfig, m poolAccess) (domain.PoolNode, error) {
+func probeStand(ctx context.Context, config poolAccessConfig, m poolAccess, tasks []domain.PoolTask) (domain.PoolNode, error) {
 	var result domain.PoolNode
-	if err := callStand(ctx, m, "__inspect", standProbeRequest(config, m), &result); err != nil {
+	if err := callStand(ctx, m, "__inspect", standProbeRequest(config, m, tasks), &result); err != nil {
 		return result, err
 	}
 	result.ID = m.ID
@@ -133,9 +138,22 @@ func probeStand(ctx context.Context, config poolAccessConfig, m poolAccess) (dom
 	return result, nil
 }
 
-func standProbeRequest(config poolAccessConfig, m poolAccess) infrastructure.PoolProbeRequest {
+func standProbeRequest(config poolAccessConfig, m poolAccess, tasks []domain.PoolTask) infrastructure.PoolProbeRequest {
 	req := infrastructure.PoolProbeRequest{Version: 1, Source: m.Source, Workspace: m.Workspace, Include: config.Include,
 		Exclude: config.Exclude, ToolchainID: config.ToolchainID, Tools: config.Tools}
+	for _, task := range tasks {
+		if len(task.Inputs) == 0 {
+			continue
+		}
+		if req.TaskInputs == nil {
+			req.TaskInputs = map[string][]string{}
+			req.TaskPlatforms = map[string][]string{}
+		}
+		req.TaskInputs[task.ID] = task.Inputs
+		if m.ID != config.Reference {
+			req.TaskPlatforms[task.ID] = task.Platforms
+		}
+	}
 	return req
 }
 
@@ -171,8 +189,8 @@ func callStand(ctx context.Context, m poolAccess, operation string, req, result 
 type standProbeOutput struct{ data bytes.Buffer }
 
 func (s *standProbeOutput) Write(p []byte) (int, error) {
-	if len(p) > 65536-s.data.Len() {
-		return 0, errors.New("stand probe output exceeds 64 KiB")
+	if len(p) > (2<<20)-s.data.Len() {
+		return 0, errors.New("stand probe output exceeds 2 MiB")
 	}
 	return s.data.Write(p)
 }

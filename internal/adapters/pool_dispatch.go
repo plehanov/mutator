@@ -315,7 +315,7 @@ func (d *poolDispatch) contact(ctx context.Context, task domain.PoolTask, attemp
 	var status poolWorkerStatus
 	machine := d.machines[attempt.Machine]
 	toolchainKey := d.input.ToolchainKey
-	if len(task.Platforms) != 0 {
+	if len(task.Platforms) != 0 || len(task.Inputs) != 0 {
 		toolchainKey = ""
 		for _, node := range d.input.Machines {
 			if node.ID == machine.ID && domain.PoolTaskCompatible(d.input, node, task) {
@@ -327,8 +327,12 @@ func (d *poolDispatch) contact(ctx context.Context, task domain.PoolTask, attemp
 			return status, errors.New("attempt has no compatible stand observation")
 		}
 	}
-	req := poolWorkerRequest{Version: 1, Action: action, Batch: attempt.Batch, Task: task, Probe: standProbeRequest(d.config, machine),
-		SnapshotKey: strings.ToLower(d.input.SnapshotKey), ToolchainKey: strings.ToLower(toolchainKey)}
+	snapshotKey := d.input.SnapshotKey
+	if len(task.Inputs) != 0 {
+		snapshotKey = d.input.TaskSnapshots[task.ID]
+	}
+	req := poolWorkerRequest{Version: 1, Action: action, Batch: attempt.Batch, Task: task, Probe: standProbeRequest(d.config, machine, []domain.PoolTask{task}),
+		SnapshotKey: strings.ToLower(snapshotKey), ToolchainKey: strings.ToLower(toolchainKey)}
 	err := d.send(ctx, machine, "__task", req, &status)
 	if err == nil && !poolAttemptTerminal(status.State) {
 		switch status.State {

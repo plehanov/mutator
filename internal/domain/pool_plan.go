@@ -11,12 +11,13 @@ import (
 )
 
 type PoolPlanningInput struct {
-	Version       int        `json:"version"`
-	SnapshotKey   string     `json:"snapshot_key"`
-	ToolchainKey  string     `json:"toolchain_key"`
-	RunnerVersion string     `json:"runner_version,omitempty"`
-	Machines      []PoolNode `json:"machines"`
-	Tasks         []PoolTask `json:"tasks"`
+	Version       int               `json:"version"`
+	SnapshotKey   string            `json:"snapshot_key"`
+	ToolchainKey  string            `json:"toolchain_key"`
+	RunnerVersion string            `json:"runner_version,omitempty"`
+	TaskSnapshots map[string]string `json:"task_snapshots,omitempty"`
+	Machines      []PoolNode        `json:"machines"`
+	Tasks         []PoolTask        `json:"tasks"`
 }
 
 type PoolNode struct {
@@ -30,6 +31,8 @@ type PoolNode struct {
 	MemoryMiB      int64              `json:"memory_mib"`
 	MaxParallel    int                `json:"max_parallel"`
 	ProfileSeconds map[string]float64 `json:"profile_seconds,omitempty"`
+	TaskSnapshots  map[string]string  `json:"task_snapshots,omitempty"`
+	TaskErrors     map[string]string  `json:"task_errors,omitempty"`
 	ProbeError     string             `json:"probe_error,omitempty"`
 }
 
@@ -41,12 +44,21 @@ type PoolTask struct {
 	EstimateSec float64  `json:"estimate_sec"`
 	DependsOn   []string `json:"depends_on,omitempty"`
 	Platforms   []string `json:"platforms,omitempty"`
+	Inputs      []string `json:"inputs,omitempty"`
 }
 
 // PoolTaskCompatible checks snapshot and execution compatibility, independently of capacity.
 func PoolTaskCompatible(input PoolPlanningInput, node PoolNode, task PoolTask) bool {
 	if !node.Online || !strings.EqualFold(node.SnapshotKey, input.SnapshotKey) {
 		return false
+	}
+	if len(task.Inputs) != 0 {
+		reference := input.TaskSnapshots[task.ID]
+		observed := node.TaskSnapshots[task.ID]
+		if !validPoolDigest(reference) || !strings.EqualFold(observed, reference) ||
+			node.RunnerVersion != input.RunnerVersion || input.RunnerVersion == "" {
+			return false
+		}
 	}
 	if len(task.Platforms) == 0 {
 		return strings.EqualFold(node.ToolchainKey, input.ToolchainKey)
@@ -98,6 +110,14 @@ func PlanPool(input PoolPlanningInput) (PoolPlanningResult, error) {
 		len(input.Machines) == 0 || len(input.Machines) > 256 || len(input.Tasks) == 0 || len(input.Tasks) > 10000 {
 		return result, errors.New("pool requires version=1, SHA256 input/toolchain keys, 1..256 machines and 1..10000 explicit tasks")
 	}
+	if _, err := poolTaskOrder(input.Tasks); err != nil {
+		return result, err
+	}
+	for _, task := range input.Tasks {
+		if len(task.Inputs) != 0 && !validPoolDigest(input.TaskSnapshots[task.ID]) {
+			return result, fmt.Errorf("missing reference input snapshot for pool task %s", task.ID)
+		}
+	}
 	nodes := make([]PoolNode, 0, len(input.Machines))
 	seen := map[string]bool{}
 	for _, n := range input.Machines {
@@ -115,7 +135,7 @@ func PlanPool(input PoolPlanningInput) (PoolPlanningResult, error) {
 		case !strings.EqualFold(n.SnapshotKey, input.SnapshotKey):
 			result.Skipped = append(result.Skipped, PoolPlanningIssue{n.ID, "source snapshot mismatch"})
 		case !slices.ContainsFunc(input.Tasks, func(task PoolTask) bool { return PoolTaskCompatible(input, n, task) }):
-			result.Skipped = append(result.Skipped, PoolPlanningIssue{n.ID, "toolchain mismatch"})
+			result.Skipped = append(result.Skipped, PoolPlanningIssue{n.ID, "no compatible tasks or matching inputs"})
 		default:
 			if n.Cores < 1 || n.MemoryMiB < 16 || n.MaxParallel < 1 {
 				result.Skipped = append(result.Skipped, PoolPlanningIssue{n.ID, "no available resource budget"})
@@ -190,6 +210,16 @@ func poolTaskOrder(tasks []PoolTask) ([]int, error) {
 				return nil, fmt.Errorf("invalid or duplicate platform %q of %s", platform, t.ID)
 			}
 			seenPlatforms[platform] = true
+		}
+		if len(t.Inputs) > 256 {
+			return nil, fmt.Errorf("too many inputs for pool task %s", t.ID)
+		}
+		seenInputs := map[string]bool{}
+		for _, input := range t.Inputs {
+			if !MutationRelativePath(input) || seenInputs[input] {
+				return nil, fmt.Errorf("invalid or duplicate input %q of %s", input, t.ID)
+			}
+			seenInputs[input] = true
 		}
 		indices[t.ID] = i
 	}

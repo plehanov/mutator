@@ -81,3 +81,42 @@ func TestPoolPlacesExplicitPlatformsWithoutRelaxingStrictTasks(t *testing.T) {
 		t.Fatal("invalid platform was accepted")
 	}
 }
+
+func TestPoolTaskInputsOnlyPermitMatchingVerifiedSources(t *testing.T) {
+	common, amd, arm, sources := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64), strings.Repeat("d", 64)
+	input := PoolPlanningInput{Version: 1, SnapshotKey: common, ToolchainKey: amd, RunnerVersion: "fixture",
+		TaskSnapshots: map[string]string{"amd-only": sources},
+		Machines: []PoolNode{
+			{ID: "amd", Online: true, SnapshotKey: common, ToolchainKey: amd, Platform: "linux/amd64", RunnerVersion: "fixture",
+				TaskSnapshots: map[string]string{"amd-only": sources}, Cores: 2, MemoryMiB: 1024, MaxParallel: 1},
+			{ID: "arm", Online: true, SnapshotKey: common, ToolchainKey: arm, Platform: "linux/arm64", RunnerVersion: "fixture",
+				Cores: 8, MemoryMiB: 4096, MaxParallel: 2},
+		},
+		Tasks: []PoolTask{{ID: "amd-only", Profile: "go", Cores: 1, MemoryMiB: 64, EstimateSec: 10,
+			Platforms: []string{"linux/amd64"}, Inputs: []string{"tests/private"}},
+			{ID: "portable", Profile: "go", Cores: 1, MemoryMiB: 64, EstimateSec: 10,
+				Platforms: []string{"linux/amd64", "linux/arm64"}}}}
+	plan, err := PlanPool(input)
+	if err != nil || !plan.Ready || len(plan.Assignments) != 2 ||
+		plan.Assignments[0].Machine != "amd" || plan.Assignments[1].Machine != "arm" {
+		t.Fatal(plan, err)
+	}
+	input.Tasks[0].Platforms = []string{"linux/amd64", "linux/arm64"}
+	if PoolTaskCompatible(input, input.Machines[1], input.Tasks[0]) {
+		t.Fatal("arm accepted without task inputs")
+	}
+	input.Machines[0].TaskSnapshots["amd-only"] = strings.Repeat("e", 64)
+	plan, err = PlanPool(input)
+	if err != nil || plan.Ready || len(plan.Unassigned) != 1 || plan.Unassigned[0].ID != "amd-only" {
+		t.Fatal(plan, err)
+	}
+	delete(input.TaskSnapshots, "amd-only")
+	if _, err := PlanPool(input); err == nil {
+		t.Fatal("missing reference task snapshot accepted")
+	}
+	input.TaskSnapshots["amd-only"] = sources
+	input.Tasks[0].Inputs = []string{"../escape"}
+	if _, err := PlanPool(input); err == nil {
+		t.Fatal("unsafe task input accepted")
+	}
+}

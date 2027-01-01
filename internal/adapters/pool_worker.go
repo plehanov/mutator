@@ -150,11 +150,18 @@ func handlePoolWorker(c Config, req poolWorkerRequest, jobID string) (poolWorker
 		return poolWorkerStatus{}, errors.New("invalid stand task action")
 	}
 	if spoolErr != nil {
+		if len(req.Task.Inputs) != 0 && !slices.Equal(req.Probe.TaskInputs[req.Task.ID], req.Task.Inputs) {
+			return poolWorkerStatus{}, errors.New("stand task inputs differ from probe")
+		}
 		node, err := infrastructure.ProbePoolNode(req.Probe, version)
 		if err != nil {
 			return poolWorkerStatus{}, err
 		}
-		if node.SnapshotKey != req.SnapshotKey || node.ToolchainKey != req.ToolchainKey ||
+		snapshotKey := node.SnapshotKey
+		if len(req.Task.Inputs) != 0 {
+			snapshotKey = node.TaskSnapshots[req.Task.ID]
+		}
+		if snapshotKey != req.SnapshotKey || node.ToolchainKey != req.ToolchainKey ||
 			(len(req.Task.Platforms) != 0 && !slices.Contains(req.Task.Platforms, node.Platform)) {
 			return poolWorkerStatus{State: "not_submitted", Reason: "stand inputs changed since inventory"}, nil
 		}

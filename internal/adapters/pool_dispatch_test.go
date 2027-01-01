@@ -4,6 +4,7 @@ package adapters
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -120,5 +121,76 @@ func TestPoolWorkerFencePreventsStartAndRespectsAdmission(t *testing.T) {
 	r, err = handlePoolWorker(c, req, "pool-accepted.work")
 	if err != nil || r.State != "submitted" {
 		t.Fatal(r, err)
+	}
+}
+
+func TestPoolDispatchBindsTaskSnapshotAndProbeToAssignedStand(t *testing.T) {
+	common, taskKey, toolchain := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
+	task := domain.PoolTask{ID: "suite", Profile: "unit", Inputs: []string{"private-suite"}, Platforms: []string{"linux/amd64"}}
+	d := poolDispatch{
+		config: poolAccessConfig{Include: []string{"common"}, ToolchainID: "fixture", Tools: []string{"shell"}},
+		input: domain.PoolPlanningInput{SnapshotKey: common, ToolchainKey: toolchain, RunnerVersion: "fixture",
+			TaskSnapshots: map[string]string{"suite": taskKey},
+			Machines: []domain.PoolNode{{ID: "amd", Online: true, SnapshotKey: common, ToolchainKey: toolchain,
+				RunnerVersion: "fixture", Platform: "linux/amd64", TaskSnapshots: map[string]string{"suite": taskKey}}},
+		},
+		machines: map[string]poolAccess{"amd": {ID: "amd", Source: "/fixture", Workspace: "/fixture", Mutator: "/mutator"}},
+	}
+	d.send = func(_ context.Context, _ poolAccess, _ string, raw, out any) error {
+		req := raw.(poolWorkerRequest)
+		if req.SnapshotKey != taskKey || req.ToolchainKey != toolchain ||
+			!slices.Equal(req.Probe.TaskInputs["suite"], task.Inputs) ||
+			!slices.Equal(req.Probe.Include, []string{"common"}) {
+			t.Fatal("wrong task verification contract:", req)
+		}
+		out.(*poolWorkerStatus).State = "submitted"
+		return nil
+	}
+	if _, err := d.contact(context.Background(), task, poolAttempt{Machine: "amd", Batch: "fixture"}, "start"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPoolWorkerRejectsTaskInputChangeAfterInventory(t *testing.T) {
+	root := t.TempDir()
+	source, workspace := filepath.Join(root, "source"), filepath.Join(root, "workspace")
+	for _, path := range []string{source, filepath.Join(workspace, "configs")} {
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, content := range map[string]string{"common": "same", "suite": "original"} {
+		if err := os.WriteFile(filepath.Join(source, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg, err := json.Marshal(map[string]any{"version": 1, "memory_mib": 4096,
+		"system_reserve_mib": 64, "cgroup_parent": "/sys/fs/cgroup/fixture",
+		"tools": map[string]any{"executables": map[string]string{"shell": "/bin/sh"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "configs", "host.json"), cfg, 0600); err != nil {
+		t.Fatal(err)
+	}
+	task := domain.PoolTask{ID: "suite", Profile: "unit", Inputs: []string{"suite"}}
+	probe := infrastructure.PoolProbeRequest{Version: 1, Source: source, Workspace: workspace,
+		Include: []string{"common"}, ToolchainID: "fixture", Tools: []string{"shell"},
+		TaskInputs: map[string][]string{"suite": task.Inputs}}
+	node, err := infrastructure.ProbePoolNode(probe, version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := poolWorkerRequest{Version: 1, Action: "start", Batch: "pool-stale", Task: task,
+		Probe: probe, SnapshotKey: node.TaskSnapshots["suite"], ToolchainKey: node.ToolchainKey}
+	if err := os.WriteFile(filepath.Join(source, "suite"), []byte("changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	status, err := handlePoolWorker(Config{StateDir: filepath.Join(root, "state")}, request, "pool-stale.suite")
+	if err != nil || status.State != "not_submitted" || status.Reason == "" {
+		t.Fatal(status, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "state", "batches", request.Batch+".json")); !os.IsNotExist(err) {
+		t.Fatal("stale task was admitted", err)
 	}
 }

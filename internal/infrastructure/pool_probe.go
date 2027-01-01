@@ -9,18 +9,21 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 
 	"github.com/plehanov/mutator/internal/domain"
 )
 
 type PoolProbeRequest struct {
-	Version     int      `json:"version"`
-	Source      string   `json:"source"`
-	Workspace   string   `json:"workspace"`
-	Include     []string `json:"include"`
-	Exclude     []string `json:"exclude,omitempty"`
-	ToolchainID string   `json:"toolchain_id"`
-	Tools       []string `json:"tools"`
+	Version       int                 `json:"version"`
+	Source        string              `json:"source"`
+	Workspace     string              `json:"workspace"`
+	Include       []string            `json:"include"`
+	Exclude       []string            `json:"exclude,omitempty"`
+	ToolchainID   string              `json:"toolchain_id"`
+	Tools         []string            `json:"tools"`
+	TaskInputs    map[string][]string `json:"task_inputs,omitempty"`
+	TaskPlatforms map[string][]string `json:"task_platforms,omitempty"`
 }
 
 func ProbePoolNode(req PoolProbeRequest, version string) (domain.PoolNode, error) {
@@ -70,6 +73,36 @@ func ProbePoolNode(req PoolProbeRequest, version string) (domain.PoolNode, error
 		return node, err
 	}
 	node.Platform, node.RunnerVersion = runtime.GOOS+"/"+runtime.GOARCH, version
+	if len(req.TaskInputs) != 0 {
+		node.TaskSnapshots = make(map[string]string, len(req.TaskInputs))
+		node.TaskErrors = map[string]string{}
+		for id, inputs := range req.TaskInputs {
+			if !domain.SafeID(id) || len(inputs) == 0 || len(inputs) > 256 {
+				return node, fmt.Errorf("invalid pool task inputs for %q", id)
+			}
+			if platforms := req.TaskPlatforms[id]; len(platforms) != 0 && !slices.Contains(platforms, node.Platform) {
+				continue
+			}
+			for _, name := range inputs {
+				if !domain.MutationRelativePath(name) || mutationExcluded(name, req.Exclude) {
+					return node, fmt.Errorf("unsafe or excluded task input %q of %s", name, id)
+				}
+			}
+			taskFiles, err := mutationCollect(domain.MutationPlan{Source: source, Include: append(append([]string{}, req.Include...), inputs...), Exclude: req.Exclude})
+			if err != nil {
+				node.TaskErrors[id] = err.Error()
+				continue
+			}
+			data, err := json.Marshal(taskFiles)
+			if err != nil {
+				return node, err
+			}
+			node.TaskSnapshots[id] = mutationHash(data)
+		}
+		if len(node.TaskErrors) == 0 {
+			node.TaskErrors = nil
+		}
+	}
 	toolData, err := json.Marshal(struct {
 		Version, Platform, ID, Runner string
 		Tools                         map[string]string
