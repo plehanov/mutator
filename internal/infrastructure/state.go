@@ -51,32 +51,30 @@ func submitBatch(stateDir string, jobs []Job, batch string) error {
 }
 
 func ingest(s *State) error {
-	files, err := filepath.Glob(filepath.Join(s.Config.StateDir, "jobs", "*.json"))
-	if err != nil {
+	return (&queueInventory{}).ingest(s)
+}
+
+func ingestJob(s *State, path string) error {
+	var j Job
+	if err := decodeFile(path, &j); err != nil {
 		return err
 	}
-	for _, path := range files {
-		var j Job
-		if err := decodeFile(path, &j); err != nil {
-			return err
-		}
-		if err := validateJob(j); err != nil {
-			return err
-		}
-		if filepath.Base(path) != j.ID+".json" {
-			return errors.New("job filename does not match ID")
-		}
-		if old := s.Entries[j.ID]; old != nil {
-			a, _ := json.Marshal(old.Job)
-			b, _ := json.Marshal(j)
-			if string(a) != string(b) {
-				return errors.New("job ID was replaced: " + j.ID)
-			}
-			continue
-		}
-		s.Entries[j.ID] = &Entry{Job: j, Status: "queued", Submitted: time.Now().UTC(), ExitCode: -1, RuntimeKey: domain.RuntimeKey(s.Config, j)}
+	if err := validateJob(j); err != nil {
+		return err
 	}
-	return ingestBatches(s)
+	if filepath.Base(path) != j.ID+".json" {
+		return errors.New("job filename does not match ID")
+	}
+	if old := s.Entries[j.ID]; old != nil {
+		a, _ := json.Marshal(old.Job)
+		b, _ := json.Marshal(j)
+		if string(a) != string(b) {
+			return errors.New("job ID was replaced: " + j.ID)
+		}
+		return nil
+	}
+	s.Entries[j.ID] = &Entry{Job: j, Status: "queued", Submitted: time.Now().UTC(), ExitCode: -1, RuntimeKey: domain.RuntimeKey(s.Config, j)}
+	return nil
 }
 
 func writeReports(s *State) error {

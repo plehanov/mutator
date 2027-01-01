@@ -20,7 +20,7 @@ import (
 	"github.com/plehanov/mutator/internal/infrastructure"
 )
 
-var version = "0.2.0-beta.2"
+var version = "0.2.0-beta.3"
 
 func CLI(args []string, out io.Writer) error {
 	if len(args) == 0 {

@@ -45,7 +45,10 @@ type mutationReport struct {
 
 func mutationCLI(args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: mutator mutation validate|prepare|run|report or validate-external|prepare-external|report-external; see docs/mutation.md and docs/external-engine.md")
+		return errors.New("usage: mutator mutation plan|validate|prepare|run|report or validate-external|prepare-external|report-external; see docs/mutation.md and docs/external-engine.md")
+	}
+	if args[0] == "plan" {
+		return mutationPlanCLI(args[1:], out)
 	}
 	if args[0] == "validate-external" || args[0] == "prepare-external" || args[0] == "report-external" ||
 		args[0] == "run-external" || args[0] == "wait-external" || args[0] == "notify-external" {
@@ -169,8 +172,9 @@ func prepareMutationScenario(c Config, p domain.MutationPlan, selected []string)
 	}
 	catalog := Catalog{Version: 1, Groups: map[string]Selection{}}
 	ids := append([]string{"M0"}, selected...)
+	mutants := domain.IndexMutations(p)
 	for _, id := range ids {
-		m, _ := domain.FindMutation(p, id)
+		m := mutants[id]
 		effective := domain.EffectiveMutationProfile(p, m.Profile)
 		if len(m.Tests) > 0 {
 			var tests []domain.MutationTest

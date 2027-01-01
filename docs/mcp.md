@@ -77,6 +77,8 @@ python3 examples/basic/run.py --prepare-only --workspace /tmp/mutator-demo
 
 В предварительной версии 0.2.0-beta.1 доступны `mutator_mutation_validate`, `mutator_mutation_prepare`, `mutator_mutation_report`. Они проверяют план клиента, готовят сценарий с обязательным M0 и формируют отчёт о мутантах. Выполнение запускается через `mutator_scenario`. [Контракт и ограничения](mutation.md#mcp).
 
+В `0.2.0-beta.3` инструмент `mutator_mutation_plan` предлагает ID по Git diff или списку путей. Ему нужны `workspace`, абсолютный `plan` и при необходимости один из параметров: `base` или массив `changed`. Он возвращает причины выбора и пробелы без запуска тестов. [План для небольшой правки](mutation.md#план-для-небольшой-правки).
+
 Для самостоятельного движка клиента: `mutator_mutation_external_validate`, `mutator_mutation_external_prepare`, `mutator_mutation_external_report`. Они используют JSON-мост и не требуют переносить код движка в Mutator. [Порядок подключения и смысл неуспеха](external-engine.md).
 
 Полный цикл доступен через `mutator_mutation_external_run`. Для фона передайте `detach: true` и путь `notify` к HTTP/command callback либо явно откажитесь от доставки через `no_notify: true`. Статус незавершённого запуска возвращается без ошибки MCP. `mutator_mutation_external_wait` ждёт существующий запуск, `mutator_mutation_external_notify` повторяет только доставку сохранённого события. [Параметры и ограничения уведомлений](notifications.md#mcp).

@@ -97,6 +97,7 @@ func mcpTools() []any {
 		readOnly          bool
 	}{
 		{"mutator_scenario", "Execute a complete scenario without agent polling; return one compact final summary, or detach and save it.", []string{"scenario"}, false},
+		{"mutator_mutation_plan", "Propose explicit native mutation IDs from Git changes or supplied paths, with reasons and gaps. Does not execute tests.", []string{"plan", "base"}, true},
 		{"mutator_mutation_validate", "Check an explicit mutation selection, commands, snapshot inputs and exact anchors without executing tests.", []string{"plan", "mutants"}, true},
 		{"mutator_mutation_prepare", "Prepare private source copies and an M0-gated scenario for an explicit comma-separated mutant selection; does not execute tests.", []string{"plan", "mutants"}, false},
 		{"mutator_mutation_report", "Save and return a mutation report, optionally comparing selected statuses with a previous report.", []string{"run", "baseline"}, false},
@@ -129,6 +130,9 @@ func mcpTools() []any {
 		}
 		if spec.name == "mutator_scenario" {
 			props["detach"] = map[string]any{"type": "boolean"}
+		}
+		if spec.name == "mutator_mutation_plan" {
+			props["changed"] = map[string]any{"type": "array", "minItems": 1, "items": map[string]any{"type": "string", "minLength": 1}}
 		}
 		if spec.name == "mutator_mutation_external_run" {
 			props["detach"] = map[string]any{"type": "boolean"}
@@ -194,21 +198,30 @@ func callMCP(name string, args map[string]json.RawMessage) (string, error) {
 		}
 		return buf.String(), nil
 	}
-	for _, action := range []string{"validate", "prepare", "report"} {
+	for _, action := range []string{"plan", "validate", "prepare", "report"} {
 		if name != "mutator_mutation_"+action {
 			continue
 		}
 		argv := []string{action, "--workspace", workspace}
-		for _, field := range []string{"plan", "mutants", "run", "baseline"} {
+		for _, field := range []string{"plan", "mutants", "run", "baseline", "base"} {
 			if raw, exists := args[field]; exists {
 				var value string
 				if err := json.Unmarshal(raw, &value); err != nil {
 					return "", fmt.Errorf("%s must be a string", field)
 				}
-				if field != "mutants" && !filepath.IsAbs(value) {
+				if field != "mutants" && field != "base" && !filepath.IsAbs(value) {
 					return "", fmt.Errorf("%s must be an absolute path", field)
 				}
 				argv = append(argv, "--"+field, value)
+			}
+		}
+		if raw, exists := args["changed"]; exists {
+			var paths []string
+			if action != "plan" || json.Unmarshal(raw, &paths) != nil || len(paths) == 0 {
+				return "", errors.New("changed requires the planning tool and a nonempty array of paths")
+			}
+			for _, path := range paths {
+				argv = append(argv, "--changed", path)
 			}
 		}
 		var buf bytes.Buffer

@@ -46,37 +46,31 @@ func publishJSON(path string, value any) error {
 	return d.Sync()
 }
 
-func ingestBatches(s *State) error {
-	files, err := filepath.Glob(filepath.Join(s.Config.StateDir, "batches", "*.json"))
-	if err != nil {
+func ingestBatch(s *State, path string) error {
+	var b BatchManifest
+	if err := decodeFile(path, &b); err != nil {
 		return err
 	}
-	for _, path := range files {
-		var b BatchManifest
-		if err := decodeFile(path, &b); err != nil {
+	if b.Version != 1 || !safeID.MatchString(b.ID) || len(b.Jobs) == 0 ||
+		filepath.Base(path) != b.ID+".json" {
+		return errors.New("invalid batch manifest: " + path)
+	}
+	seen := make(map[string]bool, len(b.Jobs))
+	for _, j := range b.Jobs {
+		if err := validateJob(j); err != nil {
 			return err
 		}
-		if b.Version != 1 || !safeID.MatchString(b.ID) || len(b.Jobs) == 0 ||
-			filepath.Base(path) != b.ID+".json" {
-			return errors.New("invalid batch manifest: " + path)
+		if j.Batch != b.ID || seen[j.ID] {
+			return errors.New("invalid or duplicate batch job")
 		}
-		seen := map[string]bool{}
-		for _, j := range b.Jobs {
-			if err := validateJob(j); err != nil {
-				return err
-			}
-			if j.Batch != b.ID || seen[j.ID] {
-				return errors.New("invalid or duplicate batch job")
-			}
-			seen[j.ID] = true
-			if old := s.Entries[j.ID]; old != nil && !reflect.DeepEqual(old.Job, j) {
-				return fmt.Errorf("job ID collision: %s", j.ID)
-			}
+		seen[j.ID] = true
+		if old := s.Entries[j.ID]; old != nil && !reflect.DeepEqual(old.Job, j) {
+			return fmt.Errorf("job ID collision: %s", j.ID)
 		}
-		for _, j := range b.Jobs {
-			if s.Entries[j.ID] == nil {
-				s.Entries[j.ID] = &Entry{Job: j, Status: "queued", Submitted: time.Now().UTC(), ExitCode: -1, RuntimeKey: domain.RuntimeKey(s.Config, j)}
-			}
+	}
+	for _, j := range b.Jobs {
+		if s.Entries[j.ID] == nil {
+			s.Entries[j.ID] = &Entry{Job: j, Status: "queued", Submitted: time.Now().UTC(), ExitCode: -1, RuntimeKey: domain.RuntimeKey(s.Config, j)}
 		}
 	}
 	return nil

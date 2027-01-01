@@ -79,6 +79,11 @@ func (s *State) Ordered() []*Entry {
 	for _, e := range s.Entries {
 		out = append(out, e)
 	}
+	sortEntries(out)
+	return out
+}
+
+func sortEntries(out []*Entry) {
 	now := time.Now()
 	sort.Slice(out, func(i, j int) bool {
 		a, b := out[i], out[j]
@@ -93,7 +98,6 @@ func (s *State) Ordered() []*Entry {
 		}
 		return a.Job.ID < b.Job.ID
 	})
-	return out
 }
 
 func (s *State) DependencyReason(e *Entry) (string, bool) {

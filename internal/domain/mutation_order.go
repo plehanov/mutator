@@ -1,7 +1,6 @@
 package domain
 
 import (
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -10,7 +9,13 @@ import (
 // ScheduleOrder предпочитает длинные мутационные задачи внутри одной
 // группы очереди. Не меняет порядок пакетов и не резервирует ресурсы по ETA.
 func ScheduleOrder(s *State) []*Entry {
-	queue := slices.DeleteFunc(s.Ordered(), func(e *Entry) bool { return e.Status != "queued" })
+	var queue []*Entry
+	for _, e := range s.Entries {
+		if e.Status == "queued" {
+			queue = append(queue, e)
+		}
+	}
+	sortEntries(queue)
 	var costs map[string]float64
 	for first := 0; first < len(queue); {
 		start := queue[first]

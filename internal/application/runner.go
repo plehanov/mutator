@@ -204,12 +204,20 @@ func Run(ctx context.Context, c Config, backend ports.Backend, seed *domain.Heur
 	s.Phase = "running"
 	ticker := time.NewTicker(time.Duration(c.PollMS) * time.Millisecond)
 	defer ticker.Stop()
+	var lastReport time.Time
+	reportDirty := false
 	for {
 		if err := r.tick(ctx); err != nil {
 			return err
 		}
 		if err := backend.SaveState(s); err != nil {
 			return err
+		}
+		if reportDirty && time.Since(lastReport) >= time.Second {
+			if err := backend.WriteReports(s); err != nil {
+				return err
+			}
+			lastReport, reportDirty = time.Now(), false
 		}
 		if emit != nil {
 			if err := emit(s); err != nil {
@@ -234,9 +242,9 @@ func Run(ctx context.Context, c Config, backend ports.Backend, seed *domain.Heur
 			if err := backend.SaveState(s); err != nil {
 				return err
 			}
-			if err := backend.WriteReports(s); err != nil {
-				return err
-			}
+			// Status is durable immediately. Derived reports are refreshed
+			// at most once per second and flushed on shutdown.
+			reportDirty = true
 		case <-ticker.C:
 		}
 	}

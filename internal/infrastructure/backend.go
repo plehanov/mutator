@@ -29,13 +29,24 @@ var safeID identifierMatcher
 
 func validateJob(j Job) error { return domain.ValidateJob(j) }
 
-type Backend struct{}
+type Backend struct {
+	queue *queueInventory
+}
+
+func NewRunnerBackend() Backend {
+	return Backend{queue: &queueInventory{}}
+}
 
 var _ ports.Backend = Backend{}
 
-func (Backend) LoadState(s string) (*State, error)            { return loadState(s) }
-func (Backend) SaveState(s *State) error                      { return saveState(s) }
-func (Backend) Ingest(s *State) error                         { return ingest(s) }
+func (Backend) LoadState(s string) (*State, error) { return loadState(s) }
+func (Backend) SaveState(s *State) error           { return saveState(s) }
+func (b Backend) Ingest(s *State) error {
+	if b.queue == nil {
+		return ingest(s)
+	}
+	return b.queue.ingest(s)
+}
 func (Backend) WriteReports(s *State) error                   { return writeReports(s) }
 func (Backend) AtomicJSON(s string, v any) error              { return atomicJSON(s, v) }
 func (Backend) DecodeFile(s string, v any) error              { return decodeFile(s, v) }

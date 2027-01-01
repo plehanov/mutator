@@ -41,5 +41,5 @@ func resolveTools(c Config, j Job, s string, cores []domain.Core) ([]string, []s
 func markdownReport(s *State) string            { return infrastructure.MarkdownReport(s) }
 func estimateBatch(s *State, b string) Estimate { return domain.EstimateBatch(s, b) }
 func run(ctx context.Context, c Config, seed *domain.Heuristics, emit func(*State) error) error {
-	return application.Run(ctx, c, infrastructure.Backend{}, seed, emit)
+	return application.Run(ctx, c, infrastructure.NewRunnerBackend(), seed, emit)
 }

@@ -49,8 +49,9 @@ func EffectiveMutationProfile(p MutationPlan, id string) MutationExecutionProfil
 
 func SelectedMutationProfiles(p MutationPlan, selected []string) []string {
 	seen := map[string]bool{}
+	mutants := IndexMutations(p)
 	for _, id := range selected {
-		m, ok := FindMutation(p, id)
+		m, ok := mutants[id]
 		if ok {
 			seen[m.Profile] = true
 		}
@@ -61,6 +62,14 @@ func SelectedMutationProfiles(p MutationPlan, selected []string) []string {
 	}
 	sort.Strings(result)
 	return result
+}
+
+func IndexMutations(p MutationPlan) map[string]Mutation {
+	mutants := make(map[string]Mutation, len(p.Mutants))
+	for _, mutant := range p.Mutants {
+		mutants[mutant.ID] = mutant
+	}
+	return mutants
 }
 
 // M0 выполняет профили последовательно; каждый компонент лимита покрывает максимум.

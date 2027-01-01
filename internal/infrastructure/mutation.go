@@ -141,6 +141,10 @@ func LoadMutationPlan(path string, selected []string, c Config) (domain.Mutation
 	if err := decodeFile(path, &p); err != nil {
 		return p, err
 	}
+	return resolveMutationPlan(path, p, selected, c)
+}
+
+func resolveMutationPlan(path string, p domain.MutationPlan, selected []string, c Config) (domain.MutationPlan, error) {
 	if c.MutationDefaultResources != nil {
 		p.Resources = *c.MutationDefaultResources
 	}
@@ -153,14 +157,8 @@ func LoadMutationPlan(path string, selected []string, c Config) (domain.Mutation
 	if err := domain.ValidateMutationPlan(p, selected); err != nil {
 		return p, err
 	}
-	if !filepath.IsAbs(p.Source) {
-		p.Source = filepath.Join(filepath.Dir(path), p.Source)
-	}
-	source, err := filepath.EvalSymlinks(p.Source)
-	if err != nil {
-		return p, err
-	}
-	p.Source, err = filepath.Abs(source)
+	var err error
+	p.Source, err = resolveMutationSource(path, p.Source)
 	if err != nil {
 		return p, err
 	}
@@ -288,26 +286,47 @@ func mutationAnchors(p domain.MutationPlan, selected []string, files []MutationF
 	for _, f := range files {
 		included[f.Path] = true
 	}
+	type anchorGroup struct {
+		id    string
+		edits []domain.MutationEdit
+	}
+	mutants := domain.IndexMutations(p)
+	groups := map[string][]anchorGroup{}
+	var paths []string
 	for _, id := range selected {
-		m, _ := domain.FindMutation(p, id)
-		contents := map[string]string{}
+		m, ok := mutants[id]
+		if !ok {
+			return fmt.Errorf("unknown mutant: %s", id)
+		}
 		for _, edit := range m.Edits {
 			if !included[edit.Path] {
 				return fmt.Errorf("%s: edited file is not included: %s", id, edit.Path)
 			}
-			s, exists := contents[edit.Path]
-			if !exists {
-				b, _, err := mutationRead(p.Source, edit.Path)
+			group := groups[edit.Path]
+			if len(group) == 0 {
+				paths = append(paths, edit.Path)
+			}
+			if len(group) == 0 || group[len(group)-1].id != id {
+				group = append(group, anchorGroup{id: id})
+			}
+			group[len(group)-1].edits = append(group[len(group)-1].edits, edit)
+			groups[edit.Path] = group
+		}
+	}
+	for _, path := range paths {
+		source, _, err := mutationRead(p.Source, path)
+		if err != nil {
+			return err
+		}
+		original := string(source)
+		for _, group := range groups[path] {
+			current := original
+			for _, edit := range group.edits {
+				current, err = domain.ApplyMutation(current, edit)
 				if err != nil {
-					return err
+					return fmt.Errorf("%s %s: %w", group.id, path, err)
 				}
-				s = string(b)
 			}
-			changed, err := domain.ApplyMutation(s, edit)
-			if err != nil {
-				return fmt.Errorf("%s %s: %w", id, edit.Path, err)
-			}
-			contents[edit.Path] = changed
 		}
 	}
 	return validateMutationCaches(p, files)
