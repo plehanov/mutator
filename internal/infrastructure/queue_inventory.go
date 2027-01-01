@@ -3,8 +3,10 @@
 package infrastructure
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -17,6 +19,7 @@ type queueFileStamp struct {
 	size          int64
 	modified      syscall.Timespec
 	changed       syscall.Timespec
+	content       [sha256.Size]byte
 }
 
 // queueInventory is scoped to one runner and one in-memory state. Restart
@@ -24,17 +27,42 @@ type queueFileStamp struct {
 type queueInventory struct {
 	state    *State
 	accepted map[string]queueFileStamp
+	buffer   [32 * 1024]byte
 }
 
-func queueStamp(path string) (queueFileStamp, error) {
+func queueStamp(path string, buffer []byte) (queueFileStamp, error) {
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return queueFileStamp{}, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	file := os.NewFile(uintptr(fd), path)
+	defer file.Close()
 	var st syscall.Stat_t
-	if err := syscall.Lstat(path, &st); err != nil {
-		return queueFileStamp{}, &os.PathError{Op: "lstat", Path: path, Err: err}
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return queueFileStamp{}, &os.PathError{Op: "fstat", Path: path, Err: err}
 	}
 	if st.Mode&syscall.S_IFMT != syscall.S_IFREG {
 		return queueFileStamp{}, fmt.Errorf("queue entry is not a regular file: %s", path)
 	}
-	return queueFileStamp{device: st.Dev, inode: st.Ino, size: st.Size, modified: st.Mtim, changed: st.Ctim}, nil
+	// Linux file timestamps can stay unchanged on consecutive writes in one tick.
+	// Hash the bytes so a same-size in-place rewrite cannot bypass admission.
+	h := sha256.New()
+	const maxQueueFile = 64 * 1024 * 1024
+	n, err := io.CopyBuffer(h, io.LimitReader(file, maxQueueFile+1), buffer)
+	if err != nil {
+		return queueFileStamp{}, err
+	}
+	if n > maxQueueFile {
+		return queueFileStamp{}, fmt.Errorf("queue entry exceeds 64 MiB: %s", path)
+	}
+	if n != st.Size {
+		return queueFileStamp{}, fmt.Errorf("queue entry changed while reading: %s", path)
+	}
+	var stamp queueFileStamp
+	stamp.device, stamp.inode, stamp.size = st.Dev, st.Ino, st.Size
+	stamp.modified, stamp.changed = st.Mtim, st.Ctim
+	h.Sum(stamp.content[:0])
+	return stamp, nil
 }
 
 func (q *queueInventory) ingest(s *State) error {
@@ -66,7 +94,7 @@ func (q *queueInventory) scan(s *State, dir string, accept func(*State, string) 
 			continue
 		}
 		path := filepath.Join(root, file.Name())
-		before, err := queueStamp(path)
+		before, err := queueStamp(path, q.buffer[:])
 		if err != nil {
 			return err
 		}
@@ -74,7 +102,7 @@ func (q *queueInventory) scan(s *State, dir string, accept func(*State, string) 
 			if err := accept(s, path); err != nil {
 				return err
 			}
-			after, err := queueStamp(path)
+			after, err := queueStamp(path, q.buffer[:])
 			if err != nil {
 				return err
 			}

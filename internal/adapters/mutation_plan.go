@@ -18,6 +18,7 @@ func mutationPlanCLI(args []string, out io.Writer) error {
 	workspace := f.String("workspace", ".", "workspace containing configs/host.json")
 	plan := f.String("plan", "", "native mutation plan")
 	base := f.String("base", "", "compare Git working tree against this revision (default HEAD)")
+	coverage := f.String("coverage", "", "optional coverage manifest")
 	var changed []string
 	f.Func("changed", "explicit changed path relative to the plan source; repeat per path", func(path string) error {
 		changed = append(changed, path)
@@ -40,7 +41,7 @@ func mutationPlanCLI(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	proposal, err := infrastructure.ProposeMutation(planPath, *base, changed, c)
+	proposal, err := infrastructure.ProposeMutation(planPath, *base, *coverage, changed, c)
 	if err != nil {
 		return err
 	}

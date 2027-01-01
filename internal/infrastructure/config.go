@@ -49,6 +49,9 @@ func loadConfig(path string) (Config, error) {
 	if c.AffinityMode != "cpuset" && c.AffinityMode != "process" {
 		return c, errors.New("affinity_mode must be cpuset or process")
 	}
+	if c.MutationBuildCacheScope != "" && !domain.SafeID(c.MutationBuildCacheScope) {
+		return c, errors.New("mutation_build_cache_scope must be a safe ID")
+	}
 	if c.Version != 1 || c.MemoryMiB < 64 || c.MemoryMiB > 1<<40 ||
 		c.SystemReserveMiB < 64 || c.SystemReserveMiB > 1<<40 ||
 		c.ReserveCores < 0 || c.MaxParallel < 1 || c.MaxParallel > 4096 ||

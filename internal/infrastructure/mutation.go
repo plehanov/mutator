@@ -27,32 +27,34 @@ type MutationFile struct {
 }
 
 type PreparedMutation struct {
-	Version     int                 `json:"version"`
-	Batch       string              `json:"batch"`
-	Fingerprint string              `json:"input_fingerprint"`
-	Plan        domain.MutationPlan `json:"plan"`
-	Selected    []string            `json:"selected"`
-	Files       []MutationFile      `json:"files"`
-	ToolHashes  map[string]string   `json:"tool_hashes,omitempty"`
+	Version         int                 `json:"version"`
+	Batch           string              `json:"batch"`
+	Fingerprint     string              `json:"input_fingerprint"`
+	Plan            domain.MutationPlan `json:"plan"`
+	Selected        []string            `json:"selected"`
+	Files           []MutationFile      `json:"files"`
+	ToolHashes      map[string]string   `json:"tool_hashes,omitempty"`
+	BuildCacheScope string              `json:"build_cache_scope,omitempty"`
 }
 
 type MutationResult struct {
-	ID          string   `json:"id"`
-	Status      string   `json:"status"`
-	Test        string   `json:"test,omitempty"`
-	ExitCode    int      `json:"exit_code"`
-	Reason      string   `json:"reason,omitempty"`
-	TestsRun    []string `json:"tests_run,omitempty"`
-	ProfilesRun []string `json:"profiles_run,omitempty"`
-	FailureKind string   `json:"failure_kind,omitempty"`
-	CacheHits   int      `json:"cache_hits"`
-	CacheMisses int      `json:"cache_misses"`
-	CopySec     float64  `json:"copy_sec"`
-	BuildSec    float64  `json:"build_sec"`
-	TestSec     float64  `json:"test_sec"`
-	DurationSec float64  `json:"duration_sec,omitempty"`
-	PeakMiB     int64    `json:"peak_mib,omitempty"`
-	CPUUsec     *int64   `json:"cpu_usec,omitempty"`
+	ID          string                    `json:"id"`
+	Status      string                    `json:"status"`
+	Test        string                    `json:"test,omitempty"`
+	ExitCode    int                       `json:"exit_code"`
+	Reason      string                    `json:"reason,omitempty"`
+	TestsRun    []string                  `json:"tests_run,omitempty"`
+	ProfilesRun []string                  `json:"profiles_run,omitempty"`
+	FailureKind string                    `json:"failure_kind,omitempty"`
+	CacheHits   int                       `json:"cache_hits"`
+	CacheMisses int                       `json:"cache_misses"`
+	CopySec     float64                   `json:"copy_sec"`
+	BuildSec    float64                   `json:"build_sec"`
+	TestSec     float64                   `json:"test_sec"`
+	DurationSec float64                   `json:"duration_sec,omitempty"`
+	PeakMiB     int64                     `json:"peak_mib,omitempty"`
+	CPUUsec     *int64                    `json:"cpu_usec,omitempty"`
+	BuildSteps  []MutationBuildStepResult `json:"build_steps,omitempty"`
 }
 
 func mutationHash(b []byte) string {
@@ -209,6 +211,22 @@ func resolveMutationPlan(path string, p domain.MutationPlan, selected []string, 
 		}
 		p.Profiles[id] = profile
 	}
+	for id, step := range p.BuildSteps {
+		for i, command := range step.Commands {
+			step.Commands[i], err = resolve(command, r)
+			if err != nil {
+				return p, fmt.Errorf("build step %s: %w", id, err)
+			}
+		}
+		for i, tool := range step.Tools {
+			resolved, err := resolve([]string{tool}, r)
+			if err != nil {
+				return p, fmt.Errorf("build step %s tool: %w", id, err)
+			}
+			step.Tools[i] = resolved[0]
+		}
+		p.BuildSteps[id] = step
+	}
 	return p, nil
 }
 
@@ -342,7 +360,14 @@ func ValidateMutationInputs(p domain.MutationPlan, selected []string) (int, erro
 
 // PrepareMutation публикует новый снимок. Существующий прогон никогда не перезаписывается.
 func PrepareMutation(p domain.MutationPlan, selected []string, destination, batch string) (PreparedMutation, error) {
-	prepared := PreparedMutation{Version: 1, Batch: batch, Plan: p, Selected: selected}
+	return PrepareMutationWithBuildCache(p, selected, destination, batch, "")
+}
+
+func PrepareMutationWithBuildCache(p domain.MutationPlan, selected []string, destination, batch, scope string) (PreparedMutation, error) {
+	prepared := PreparedMutation{Version: 1, Batch: batch, Plan: p, Selected: selected, BuildCacheScope: scope}
+	if scope != "" && !domain.SafeID(scope) {
+		return prepared, errors.New("invalid mutation build cache scope")
+	}
 	if err := domain.ValidateMutationPlan(p, selected); err != nil {
 		return prepared, err
 	}
@@ -432,7 +457,8 @@ func ReadPreparedMutation(run string) (PreparedMutation, error) {
 	if err != nil {
 		return p, err
 	}
-	if p.Version != 1 || !domain.SafeID(p.Batch) || len(p.Files) == 0 {
+	if p.Version != 1 || !domain.SafeID(p.Batch) || len(p.Files) == 0 ||
+		(p.BuildCacheScope != "" && !domain.SafeID(p.BuildCacheScope)) {
 		return p, errors.New("invalid prepared mutation")
 	}
 	fingerprint, err := mutationFingerprint(p.Plan, p.Files, p.ToolHashes)

@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -33,27 +34,41 @@ func mutationInputMatches(path string, inputs []string) bool {
 
 func validateMutationCaches(p domain.MutationPlan, files []MutationFile) error {
 	for id, profile := range p.Profiles {
-		if profile.Cache == nil {
-			continue
-		}
-		for _, input := range profile.Cache.Inputs {
-			found := false
-			for _, f := range files {
-				found = found || mutationInputMatches(f.Path, []string{input})
-			}
-			if !found {
-				return fmt.Errorf("profile %s: cache input not in snapshot: %s", id, input)
+		if profile.Cache != nil {
+			if err := validateMutationCacheFiles(*profile.Cache, files); err != nil {
+				return fmt.Errorf("profile %s: %w", id, err)
 			}
 		}
-		for _, output := range profile.Cache.Outputs {
-			for _, f := range files {
-				if output == f.Path || strings.HasPrefix(output, f.Path+"/") || strings.HasPrefix(f.Path, output+"/") {
-					return fmt.Errorf("profile %s: cache output overlaps snapshot: %s", id, output)
-				}
+	}
+	for id, step := range p.BuildSteps {
+		if err := validateMutationCacheFiles(step.MutationBuildCache, files); err != nil {
+			return fmt.Errorf("build step %s: %w", id, err)
+		}
+	}
+	return nil
+}
+
+func validateMutationCacheFiles(cache domain.MutationBuildCache, files []MutationFile) error {
+	for _, input := range cache.Inputs {
+		found := false
+		for _, f := range files {
+			if f.Path == input || strings.HasPrefix(f.Path, input+"/") {
+				found = true
+				break
 			}
-			if mutationInputMatches(output, profile.Cache.Inputs) {
-				return fmt.Errorf("profile %s: cache output overlaps inputs", id)
+		}
+		if !found {
+			return fmt.Errorf("build input not in snapshot: %s", input)
+		}
+	}
+	for _, output := range cache.Outputs {
+		for _, f := range files {
+			if output == f.Path || strings.HasPrefix(output, f.Path+"/") || strings.HasPrefix(f.Path, output+"/") {
+				return fmt.Errorf("build output overlaps snapshot: %s", output)
 			}
+		}
+		if mutationInputMatches(output, cache.Inputs) {
+			return fmt.Errorf("build output overlaps inputs: %s", output)
 		}
 	}
 	return nil
@@ -84,13 +99,9 @@ func mutationToolHash(path string) (string, error) {
 
 func mutationToolHashes(p domain.MutationPlan) (map[string]string, error) {
 	result := map[string]string{}
-	for id, profile := range p.Profiles {
-		if profile.Cache == nil {
-			continue
-		}
-		effective := domain.EffectiveMutationProfile(p, id)
-		tools := append([]string{}, profile.Cache.Tools...)
-		for _, command := range effective.Build {
+	record := func(cache domain.MutationBuildCache, commands [][]string) error {
+		tools := append([]string{}, cache.Tools...)
+		for _, command := range commands {
 			tools = append(tools, command[0])
 		}
 		for _, tool := range tools {
@@ -99,9 +110,22 @@ func mutationToolHashes(p domain.MutationPlan) (map[string]string, error) {
 			}
 			hash, err := mutationToolHash(tool)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			result[tool] = hash
+		}
+		return nil
+	}
+	for id, profile := range p.Profiles {
+		if profile.Cache != nil {
+			if err := record(*profile.Cache, domain.EffectiveMutationProfile(p, id).Build); err != nil {
+				return nil, err
+			}
+		}
+	}
+	for _, step := range p.BuildSteps {
+		if err := record(step.MutationBuildCache, step.Commands); err != nil {
+			return nil, err
 		}
 	}
 	return result, nil
@@ -117,24 +141,40 @@ func executeMutationBuild(run, source string, prepared PreparedMutation, profile
 		}
 		return 0, false, nil
 	}
-	cache := profile.Cache
+	if err := validateMutationCacheFiles(*profile.Cache, prepared.Files); err != nil {
+		return -1, false, err
+	}
+	return executeCachedBuild(filepath.Join(run, "build-cache"), "", source, prepared.ToolHashes, profile.Build, *profile.Cache,
+		buildSourceInputs(prepared.Files, profile.Cache.Inputs), env, control, out)
+}
+
+func buildSourceInputs(files []MutationFile, selectors []string) []string {
+	var paths []string
+	for _, f := range files {
+		if mutationInputMatches(f.Path, selectors) {
+			paths = append(paths, f.Path)
+		}
+	}
+	return paths
+}
+
+func executeCachedBuild(cacheRoot, persistent, source string, toolHashes map[string]string, commands [][]string, cache domain.MutationBuildCache, paths, env []string, control bool, out io.Writer) (int, bool, error) {
 	// Both M0 and mutants see the same effective build environment. Task IDs
-	// and assigned CPU numbers are execution metadata, not build inputs.
+	// assigned CPU numbers and transient runner metadata are not build inputs.
 	var buildEnv []string
 	for _, entry := range env {
 		name, _, _ := strings.Cut(entry, "=")
 		switch name {
-		case "MUTATOR_JOB_ID", "MUTATOR_CPUS", "PWD", "OLDPWD":
+		case "MUTATOR_JOB_ID", "MUTATOR_CPUS", "PWD", "OLDPWD",
+			"INVOCATION_ID", "SYSTEMD_EXEC_PID", "JOURNAL_STREAM",
+			"MEMORY_PRESSURE_WATCH", "MEMORY_PRESSURE_WRITE", "NOTIFY_SOCKET":
 			continue
 		}
 		buildEnv = append(buildEnv, entry)
 	}
-	if err := validateMutationCaches(prepared.Plan, prepared.Files); err != nil {
-		return -1, false, err
-	}
 	tools := map[string]string{}
 	toolPaths := append([]string{}, cache.Tools...)
-	for _, command := range profile.Build {
+	for _, command := range commands {
 		toolPaths = append(toolPaths, command[0])
 	}
 	for _, tool := range toolPaths {
@@ -142,42 +182,51 @@ func executeMutationBuild(run, source string, prepared PreparedMutation, profile
 		if err != nil {
 			return -1, false, err
 		}
-		if hash != prepared.ToolHashes[tool] {
+		if hash != toolHashes[tool] {
 			return -1, false, fmt.Errorf("cache tool changed since preparation: %s", tool)
 		}
 		tools[tool] = hash
 	}
 	var inputs []MutationFile
-	for _, f := range prepared.Files {
-		if !mutationInputMatches(f.Path, cache.Inputs) {
-			continue
-		}
-		b, mode, err := mutationRead(source, f.Path)
+	for _, name := range paths {
+		b, mode, err := mutationRead(source, name)
 		if err != nil {
 			return -1, false, err
 		}
-		inputs = append(inputs, MutationFile{Path: f.Path, Hash: mutationHash(b), Mode: mode})
+		inputs = append(inputs, MutationFile{Path: name, Hash: mutationHash(b), Mode: mode})
 	}
 	sort.Slice(inputs, func(i, j int) bool { return inputs[i].Path < inputs[j].Path })
+	platform := ""
+	if persistent != "" {
+		platform = runtime.GOOS + "/" + runtime.GOARCH
+	}
 	keyData, err := json.Marshal(struct {
-		Version int
-		Build   [][]string
-		Cache   *domain.MutationBuildCache
-		Inputs  []MutationFile
-		Tools   map[string]string
-		Env     []string
-	}{1, profile.Build, cache, inputs, tools, buildEnv})
+		Version  int
+		Build    [][]string
+		Cache    *domain.MutationBuildCache
+		Inputs   []MutationFile
+		Tools    map[string]string
+		Env      []string
+		Platform string `json:",omitempty"`
+	}{1, commands, &cache, inputs, tools, buildEnv, platform})
 	if err != nil {
 		return -1, false, err
 	}
 	key := mutationHash(keyData)
-	cacheRoot := filepath.Join(run, "build-cache")
 	if err := os.MkdirAll(cacheRoot, 0700); err != nil {
 		return -1, false, err
 	}
 	entry := filepath.Join(cacheRoot, key)
 	var manifest mutationCacheManifest
 	manifestErr := decodeFile(filepath.Join(entry, "manifest.json"), &manifest)
+	if os.IsNotExist(manifestErr) && persistent != "" {
+		saved := filepath.Join(persistent, key)
+		manifestErr = readPersistentMutationManifest(saved, &manifest)
+		if manifestErr == nil {
+			entry = saved
+			fmt.Fprintf(out, "BUILD_CACHE_PERSISTENT key=%s\n", key)
+		}
+	}
 	hit := manifestErr == nil
 	if manifestErr != nil && !os.IsNotExist(manifestErr) {
 		return -1, false, manifestErr
@@ -205,7 +254,7 @@ func executeMutationBuild(run, source string, prepared PreparedMutation, profile
 				return -1, false, err
 			}
 		}
-		for _, command := range profile.Build {
+		for _, command := range commands {
 			code, err := runMutationCommand(command, work, buildEnv, out)
 			if err != nil || code != 0 {
 				return code, false, err
@@ -246,12 +295,9 @@ func executeMutationBuild(run, source string, prepared PreparedMutation, profile
 		if f.Path != cache.Outputs[i] {
 			return -1, hit, errors.New("invalid build cache output path")
 		}
-		b, _, err := mutationRead(filepath.Join(entry, "artifacts"), f.Path)
+		b, err := readMutationCacheArtifact(entry, f)
 		if err != nil {
 			return -1, hit, err
-		}
-		if mutationHash(b) != f.Hash {
-			return -1, hit, errors.New("build cache artifact hash mismatch")
 		}
 		// Несколько профилей M0 могут иметь одинаковое имя артефакта:
 		// предыдущая личная копия удаляется, общий кэш никогда не меняется.

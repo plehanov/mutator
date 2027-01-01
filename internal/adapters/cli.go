@@ -20,15 +20,18 @@ import (
 	"github.com/plehanov/mutator/internal/infrastructure"
 )
 
-var version = "0.2.0-beta.3"
+var version = "0.2.0-beta.4"
 
 func CLI(args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: mutator init|validate|run|submit|status|watch|report|pause|resume|cancel|scenario|mutation|version [--workspace DIR]")
+		return errors.New("usage: mutator init|validate|run|submit|status|watch|report|pause|resume|cancel|scenario|mutation|pool|version [--workspace DIR]")
 	}
 	action := args[0]
 	if action == "mutation" {
 		return mutationCLI(args[1:], out)
+	}
+	if action == "pool" {
+		return poolCLI(args[1:], out)
 	}
 	if action == "__mutation-worker" {
 		return mutationWorkerCLI(args[1:], out)

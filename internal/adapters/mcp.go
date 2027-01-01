@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -96,10 +97,14 @@ func mcpTools() []any {
 		fields            []string
 		readOnly          bool
 	}{
+		{"mutator_pool_inventory", "Probe local and SSH workers and save the observed pool input. Does not launch jobs.", []string{"config", "workload", "output"}, false},
+		{"mutator_pool_plan", "Preview worker assignments without launching jobs.", []string{"input"}, true},
+		{"mutator_pool_dispatch", "Dispatch or reconcile trusted jobs over local or SSH workers using the same journal.", []string{"config", "input", "journal", "move"}, false},
 		{"mutator_scenario", "Execute a complete scenario without agent polling; return one compact final summary, or detach and save it.", []string{"scenario"}, false},
-		{"mutator_mutation_plan", "Propose explicit native mutation IDs from Git changes or supplied paths, with reasons and gaps. Does not execute tests.", []string{"plan", "base"}, true},
+		{"mutator_mutation_generate", "Propose comparison mutations in an explicit list of Go or Kotlin source files. Does not edit files or execute tests.", []string{"source", "profile", "kotlin_home"}, true},
+		{"mutator_mutation_plan", "Propose explicit native mutation IDs from Git changes or supplied paths, with reasons and gaps. Optional coverage suggests a test order; no tests are executed.", []string{"plan", "base", "coverage"}, true},
 		{"mutator_mutation_validate", "Check an explicit mutation selection, commands, snapshot inputs and exact anchors without executing tests.", []string{"plan", "mutants"}, true},
-		{"mutator_mutation_prepare", "Prepare private source copies and an M0-gated scenario for an explicit comma-separated mutant selection; does not execute tests.", []string{"plan", "mutants"}, false},
+		{"mutator_mutation_prepare", "Prepare private source copies and an M0-gated scenario for an explicit comma-separated mutant selection; does not execute tests.", []string{"plan", "mutants", "coverage"}, false},
 		{"mutator_mutation_report", "Save and return a mutation report, optionally comparing selected statuses with a previous report.", []string{"run", "baseline"}, false},
 		{"mutator_mutation_external_validate", "Check an existing-engine bridge configuration and explicit selection without executing it.", []string{"config", "mutants"}, true},
 		{"mutator_mutation_external_prepare", "Prepare an existing-engine bridge scenario in an existing workspace; does not execute checks.", []string{"config", "mutants"}, false},
@@ -119,8 +124,17 @@ func mcpTools() []any {
 		{"mutator_cancel", "Cancel one queued or running job.", []string{"id"}, false},
 	} {
 		props := map[string]any{"workspace": map[string]any{"type": "string", "description": "Absolute trusted workspace directory"}}
+		required := []string{"workspace"}
 		for _, field := range spec.fields {
 			props[field] = map[string]any{"type": "string"}
+		}
+		switch spec.name {
+		case "mutator_pool_inventory", "mutator_pool_plan":
+			required = append(required, spec.fields...)
+		case "mutator_pool_dispatch":
+			required = append(required, "config", "input", "journal")
+			props["recover"] = map[string]any{"type": "boolean"}
+			props["wait_timeout_sec"] = map[string]any{"type": "integer", "minimum": 0, "maximum": 604800}
 		}
 		if spec.name == "mutator_run" || spec.name == "mutator_submit" || spec.name == "mutator_validate" {
 			props["all"] = map[string]any{"type": "boolean"}
@@ -134,6 +148,11 @@ func mcpTools() []any {
 		if spec.name == "mutator_mutation_plan" {
 			props["changed"] = map[string]any{"type": "array", "minItems": 1, "items": map[string]any{"type": "string", "minLength": 1}}
 		}
+		if spec.name == "mutator_mutation_generate" {
+			props["files"] = map[string]any{"type": "array", "minItems": 1, "maxItems": 64, "items": map[string]any{"type": "string", "minLength": 1}}
+			props["limit"] = map[string]any{"type": "integer", "minimum": 1, "maximum": 10000}
+			required = append(required, "source", "files")
+		}
 		if spec.name == "mutator_mutation_external_run" {
 			props["detach"] = map[string]any{"type": "boolean"}
 			props["no_notify"] = map[string]any{"type": "boolean"}
@@ -142,8 +161,9 @@ func mcpTools() []any {
 			props["wait_timeout_sec"] = map[string]any{"type": "integer", "minimum": 1, "maximum": 604800}
 		}
 		out = append(out, map[string]any{"name": spec.name, "description": spec.description,
-			"inputSchema": map[string]any{"type": "object", "properties": props, "required": []string{"workspace"}, "additionalProperties": false},
-			"annotations": map[string]any{"readOnlyHint": spec.readOnly, "destructiveHint": !spec.readOnly, "openWorldHint": false}})
+			"inputSchema": map[string]any{"type": "object", "properties": props, "required": required, "additionalProperties": false},
+			"annotations": map[string]any{"readOnlyHint": spec.readOnly, "destructiveHint": !spec.readOnly,
+				"openWorldHint": spec.name == "mutator_pool_inventory" || spec.name == "mutator_pool_dispatch"}})
 	}
 	return out
 }
@@ -152,6 +172,13 @@ func callMCP(name string, args map[string]json.RawMessage) (string, error) {
 	var workspace string
 	if err := json.Unmarshal(args["workspace"], &workspace); err != nil || !filepath.IsAbs(workspace) {
 		return "", errors.New("workspace must be an absolute path")
+	}
+	if name == "mutator_mutation_generate" {
+		return mutationGenerateMCP(args)
+	}
+	switch name {
+	case "mutator_pool_inventory", "mutator_pool_plan", "mutator_pool_dispatch":
+		return poolMCP(strings.TrimPrefix(name, "mutator_pool_"), args)
 	}
 	for _, action := range []string{"validate", "prepare", "report", "run", "wait", "notify"} {
 		if name != "mutator_mutation_external_"+action {
@@ -203,7 +230,7 @@ func callMCP(name string, args map[string]json.RawMessage) (string, error) {
 			continue
 		}
 		argv := []string{action, "--workspace", workspace}
-		for _, field := range []string{"plan", "mutants", "run", "baseline", "base"} {
+		for _, field := range []string{"plan", "mutants", "run", "baseline", "base", "coverage"} {
 			if raw, exists := args[field]; exists {
 				var value string
 				if err := json.Unmarshal(raw, &value); err != nil {

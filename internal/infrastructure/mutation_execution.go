@@ -117,15 +117,22 @@ func executeMutationProfiles(run, source string, prepared PreparedMutation, muta
 		result.ProfilesRun = append(result.ProfilesRun, profileID)
 		env := mutationEnvironment(profile, profileID != "" || len(profiles) > 1)
 		start := time.Now()
-		code, hit, err := executeMutationBuild(run, profileSource, prepared, profile, env, result.ID == "M0", out)
-		result.BuildSec += time.Since(start).Seconds()
-		if profile.Cache != nil {
-			if hit {
-				result.CacheHits++
-			} else {
-				result.CacheMisses++
+		var code int
+		var err error
+		if len(profile.BuildTargets) != 0 {
+			code, err = executeMutationBuildGraph(run, profileSource, profileID, prepared, profile.BuildTargets, env, &result, out)
+		} else {
+			var hit bool
+			code, hit, err = executeMutationBuild(run, profileSource, prepared, profile, env, result.ID == "M0", out)
+			if profile.Cache != nil {
+				if hit {
+					result.CacheHits++
+				} else {
+					result.CacheMisses++
+				}
 			}
 		}
+		result.BuildSec += time.Since(start).Seconds()
 		if err != nil {
 			result.Reason = err.Error()
 			result.FailureKind = "launch_or_cache_error"
@@ -139,16 +146,11 @@ func executeMutationProfiles(run, source string, prepared PreparedMutation, muta
 			}
 			return result, nil
 		}
-		for _, test := range profile.Tests {
-			if result.ID != "M0" && len(mutant.Tests) > 0 {
-				matches := false
-				for _, id := range mutant.Tests {
-					matches = matches || id == test.ID
-				}
-				if !matches {
-					continue
-				}
-			}
+		tests := profile.Tests
+		if result.ID != "M0" {
+			tests = domain.MutationTestsFor(tests, mutant)
+		}
+		for _, test := range tests {
 			start = time.Now()
 			code, err := runMutationCommand(test.Command, profileSource, env, out)
 			result.TestSec += time.Since(start).Seconds()

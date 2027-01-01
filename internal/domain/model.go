@@ -26,6 +26,7 @@ type Config struct {
 	Toolchains               map[string]Toolchain         `json:"toolchains,omitempty"`
 	MutationDefaultResources *MutationResources           `json:"mutation_default_resources,omitempty"`
 	MutationProfileResources map[string]MutationResources `json:"mutation_profile_resources,omitempty"`
+	MutationBuildCacheScope  string                       `json:"mutation_build_cache_scope,omitempty"`
 }
 
 type Toolchain struct {

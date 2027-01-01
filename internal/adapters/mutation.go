@@ -30,22 +30,26 @@ type mutationPreparedView struct {
 }
 
 type mutationReport struct {
-	Version     int                                      `json:"version"`
-	Batch       string                                   `json:"batch"`
-	Fingerprint string                                   `json:"input_fingerprint"`
-	Complete    bool                                     `json:"complete"`
-	Success     bool                                     `json:"success"`
-	Selected    []string                                 `json:"selected"`
-	Results     map[string]infrastructure.MutationResult `json:"results"`
-	Counts      map[string]int                           `json:"counts"`
-	Added       []string                                 `json:"added,omitempty"`
-	Changed     []string                                 `json:"changed,omitempty"`
-	NotSelected []string                                 `json:"not_selected,omitempty"`
+	Version           int                                      `json:"version"`
+	Batch             string                                   `json:"batch"`
+	Fingerprint       string                                   `json:"input_fingerprint"`
+	Complete          bool                                     `json:"complete"`
+	Success           bool                                     `json:"success"`
+	Selected          []string                                 `json:"selected"`
+	Results           map[string]infrastructure.MutationResult `json:"results"`
+	Counts            map[string]int                           `json:"counts"`
+	Added             []string                                 `json:"added,omitempty"`
+	Changed           []string                                 `json:"changed,omitempty"`
+	NotSelected       []string                                 `json:"not_selected,omitempty"`
+	BuildCacheWarning string                                   `json:"build_cache_warning,omitempty"`
 }
 
 func mutationCLI(args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: mutator mutation plan|validate|prepare|run|report or validate-external|prepare-external|report-external; see docs/mutation.md and docs/external-engine.md")
+		return errors.New("usage: mutator mutation generate|plan|validate|prepare|run|report or validate-external|prepare-external|report-external; see docs/mutation.md and docs/external-engine.md")
+	}
+	if args[0] == "generate" {
+		return mutationGenerateCLI(args[1:], out)
 	}
 	if args[0] == "plan" {
 		return mutationPlanCLI(args[1:], out)
@@ -62,6 +66,7 @@ func mutationCLI(args []string, out io.Writer) error {
 	mutants := f.String("mutants", "", "explicit comma-separated mutant IDs; no implicit full run")
 	runPath := f.String("run", "", "prepared run directory (report only)")
 	baseline := f.String("baseline", "", "previous mutation report for status comparison (report only)")
+	coverage := f.String("coverage", "", "optional coverage manifest (prepare and run only)")
 	_ = f.Bool("json", true, "JSON output")
 	if err := f.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -74,6 +79,9 @@ func mutationCLI(args []string, out io.Writer) error {
 	}
 	if action != "validate" && action != "prepare" && action != "run" && action != "report" {
 		return errors.New("unknown mutation action")
+	}
+	if *coverage != "" && action != "prepare" && action != "run" {
+		return errors.New("--coverage requires mutation prepare or run")
 	}
 	ws, err := filepath.Abs(*workspace)
 	if err != nil {
@@ -116,9 +124,30 @@ func mutationCLI(args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		return json.NewEncoder(out).Encode(map[string]any{
+		report := map[string]any{
 			"version": 1, "valid": true, "selected": selected, "snapshot_files": count,
-			"note": "commands and anchors checked; no tests executed; cgroup readiness not checked"})
+			"note": "commands and anchors checked; no tests executed; cgroup readiness not checked"}
+		if len(p.BuildSteps) != 0 {
+			orders := map[string][]string{}
+			for _, name := range domain.SelectedMutationProfiles(p, selected) {
+				targets := domain.EffectiveMutationProfile(p, name).BuildTargets
+				order, err := domain.MutationBuildOrder(p.BuildSteps, targets)
+				if err != nil {
+					return err
+				}
+				if len(order) != 0 {
+					orders[name] = order
+				}
+			}
+			report["build_order"] = orders
+		}
+		return json.NewEncoder(out).Encode(report)
+	}
+	if *coverage != "" {
+		p, err = infrastructure.PrioritizeMutationCoverage(p, selected, *coverage)
+		if err != nil {
+			return err
+		}
 	}
 	prepared, err := prepareMutationScenario(c, p, selected)
 	if err != nil {
@@ -162,7 +191,7 @@ func prepareMutationScenario(c Config, p domain.MutationPlan, selected []string)
 	run := filepath.Join(c.StateDir, "mutations", batch)
 	view := mutationPreparedView{Version: 1, Run: run, Batch: batch,
 		Scenario: filepath.Join(run, "scenario.json"), Catalog: filepath.Join(run, "catalog.json")}
-	prepared, err := infrastructure.PrepareMutation(p, selected, run, batch)
+	prepared, err := infrastructure.PrepareMutationWithBuildCache(p, selected, run, batch, c.MutationBuildCacheScope)
 	if err != nil {
 		return view, err
 	}
@@ -176,32 +205,43 @@ func prepareMutationScenario(c Config, p domain.MutationPlan, selected []string)
 	for _, id := range ids {
 		m := mutants[id]
 		effective := domain.EffectiveMutationProfile(p, m.Profile)
-		if len(m.Tests) > 0 {
-			var tests []domain.MutationTest
-			for _, test := range effective.Tests {
-				if slices.Contains(m.Tests, test.ID) {
-					tests = append(tests, test)
-				}
-			}
-			effective.Tests = tests
-		}
+		effective.Tests = domain.MutationTestsFor(effective.Tests, m)
 		r, env := effective.Resources, effective.Env
 		var profileData any = effective
+		targets := effective.BuildTargets
 		if id == "M0" {
 			r, env = domain.MutationControlResources(p, selected), p.Env
 			controls := map[string]domain.MutationExecutionProfile{}
+			targets = nil
 			for _, name := range domain.SelectedMutationProfiles(p, selected) {
 				controls[name] = domain.EffectiveMutationProfile(p, name)
+				for _, target := range controls[name].BuildTargets {
+					if !slices.Contains(targets, target) {
+						targets = append(targets, target)
+					}
+				}
 			}
 			profileData = controls
+		}
+		buildOrder, err := domain.MutationBuildOrder(p.BuildSteps, targets)
+		if err != nil {
+			return view, err
+		}
+		var buildGraph map[string]domain.MutationBuildStep
+		if len(buildOrder) != 0 {
+			buildGraph = make(map[string]domain.MutationBuildStep, len(buildOrder))
+			for _, step := range buildOrder {
+				buildGraph[step] = p.BuildSteps[step]
+			}
 		}
 		// В ключе стоимости нет ID мутанта и batch: совместимые задания
 		// одного профиля накапливают общую историю, M0 остаётся отдельным.
 		keyData, err := json.Marshal(struct {
-			Control   bool
-			Execution any
-			Tools     map[string]string
-		}{id == "M0", profileData, prepared.ToolHashes})
+			Control    bool
+			Execution  any
+			Tools      map[string]string
+			BuildGraph map[string]domain.MutationBuildStep `json:"build_graph,omitempty"`
+		}{id == "M0", profileData, prepared.ToolHashes, buildGraph})
 		if err != nil {
 			return view, err
 		}
@@ -323,6 +363,13 @@ func writeMutationReport(workspace, run, baseline string, out io.Writer) error {
 			if _, selected := report.Results[id]; !selected {
 				report.NotSelected = append(report.NotSelected, id)
 			}
+		}
+	}
+	control := report.Results["M0"]
+	if prepared.BuildCacheScope != "" && prepared.BuildCacheScope == c.MutationBuildCacheScope &&
+		run == filepath.Join(c.StateDir, "mutations", prepared.Batch) && control.Status == "baseline_clean" {
+		if err := infrastructure.PublishMutationBuildCache(run, prepared); err != nil {
+			report.BuildCacheWarning = err.Error()
 		}
 	}
 	b, err := json.MarshalIndent(report, "", "  ")

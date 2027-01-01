@@ -20,10 +20,11 @@ import (
 )
 
 type MutationCandidate struct {
-	ID      string   `json:"id"`
-	Profile string   `json:"profile,omitempty"`
-	Tests   []string `json:"tests"`
-	Paths   []string `json:"paths"`
+	ID       string                     `json:"id"`
+	Profile  string                     `json:"profile,omitempty"`
+	Tests    []string                   `json:"tests"`
+	Paths    []string                   `json:"paths"`
+	Coverage *MutationCandidateCoverage `json:"coverage,omitempty"`
 }
 
 type MutationProposal struct {
@@ -56,7 +57,7 @@ func resolveMutationSource(plan, source string) (string, error) {
 }
 
 // ProposeMutation selects by file intersection and never starts tasks.
-func ProposeMutation(planPath, base string, paths []string, c Config) (MutationProposal, error) {
+func ProposeMutation(planPath, base, coverage string, paths []string, c Config) (MutationProposal, error) {
 	result := MutationProposal{
 		Version: 1, Method: "changed_files", Changed: []string{}, Deleted: []string{}, Conflicts: []string{},
 		Unmatched: []string{}, Selected: []string{}, Candidates: []MutationCandidate{},
@@ -125,12 +126,8 @@ func ProposeMutation(planPath, base string, paths []string, c Config) (MutationP
 			continue
 		}
 		sort.Strings(overlap)
-		candidate := MutationCandidate{ID: mutant.ID, Profile: mutant.Profile, Paths: overlap, Tests: []string{}}
-		for _, test := range domain.EffectiveMutationProfile(plan, mutant.Profile).Tests {
-			if len(mutant.Tests) == 0 || slices.Contains(mutant.Tests, test.ID) {
-				candidate.Tests = append(candidate.Tests, test.ID)
-			}
-		}
+		candidate := mutationCoverageCandidate(plan, mutant)
+		candidate.Paths = overlap
 		result.Candidates = append(result.Candidates, candidate)
 		result.Selected = append(result.Selected, mutant.ID)
 	}
@@ -153,6 +150,11 @@ func ProposeMutation(planPath, base string, paths []string, c Config) (MutationP
 		result.ValidationError = err.Error()
 		return result, nil
 	}
+	if coverage != "" {
+		if err := addMutationCoverage(coverage, source, resolved, result.Candidates); err != nil {
+			return result, err
+		}
+	}
 	result.Ready = len(result.Unmatched) == 0 && len(result.Deleted) == 0
 	return result, nil
 }
@@ -172,7 +174,7 @@ func gitMutationChanges(source, base string) (string, map[string]bool, []string,
 			cmd.Env = append(cmd.Env, entry)
 		}
 		cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0")
-		var output, diagnostic gitPlanningOutput
+		var output, diagnostic boundedToolOutput
 		cmd.Stdout, cmd.Stderr = &output, &diagnostic
 		err := cmd.Run()
 		if err != nil {
@@ -227,12 +229,12 @@ func gitMutationChanges(source, base string) (string, map[string]bool, []string,
 	return commit, changed, deleted, conflicts, nil
 }
 
-type gitPlanningOutput struct{ data bytes.Buffer }
+type boundedToolOutput struct{ data bytes.Buffer }
 
-func (b *gitPlanningOutput) Write(p []byte) (int, error) {
+func (b *boundedToolOutput) Write(p []byte) (int, error) {
 	const limit = 16 * 1024 * 1024
 	if len(p) > limit-b.data.Len() {
-		return 0, errors.New("git change list exceeds 16 MiB; provide a focused --changed list")
+		return 0, errors.New("tool output exceeds 16 MiB; provide a smaller selection")
 	}
 	return b.data.Write(p)
 }

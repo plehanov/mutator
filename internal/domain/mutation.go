@@ -9,26 +9,36 @@ import (
 
 // MutationPlan описывает клиентский способ сборки и проверки, а не язык проекта.
 type MutationPlan struct {
-	Version        int                        `json:"version"`
-	Source         string                     `json:"source"`
-	Include        []string                   `json:"include"`
-	Exclude        []string                   `json:"exclude,omitempty"`
-	MaxSnapshotMiB int64                      `json:"max_snapshot_mib,omitempty"`
-	Build          [][]string                 `json:"build,omitempty"`
-	Tests          []MutationTest             `json:"tests"`
-	Mutants        []Mutation                 `json:"mutants"`
-	Resources      MutationResources          `json:"resources"`
-	Env            map[string]string          `json:"env,omitempty"`
-	Profiles       map[string]MutationProfile `json:"profiles,omitempty"`
+	Version        int                          `json:"version"`
+	Source         string                       `json:"source"`
+	Include        []string                     `json:"include"`
+	Exclude        []string                     `json:"exclude,omitempty"`
+	MaxSnapshotMiB int64                        `json:"max_snapshot_mib,omitempty"`
+	Build          [][]string                   `json:"build,omitempty"`
+	Tests          []MutationTest               `json:"tests"`
+	Mutants        []Mutation                   `json:"mutants"`
+	Resources      MutationResources            `json:"resources"`
+	Env            map[string]string            `json:"env,omitempty"`
+	Profiles       map[string]MutationProfile   `json:"profiles,omitempty"`
+	BuildSteps     map[string]MutationBuildStep `json:"build_steps,omitempty"`
+	BuildTargets   []string                     `json:"build_targets,omitempty"`
 }
 
 // MutationProfile выбирает данные исполнения, а не клиентский исполнитель.
 type MutationProfile struct {
-	Build     [][]string          `json:"build,omitempty"`
-	Tests     []string            `json:"tests"`
-	Resources *MutationResources  `json:"resources,omitempty"`
-	Env       map[string]string   `json:"env,omitempty"`
-	Cache     *MutationBuildCache `json:"cache,omitempty"`
+	Build        [][]string          `json:"build,omitempty"`
+	Tests        []string            `json:"tests"`
+	Resources    *MutationResources  `json:"resources,omitempty"`
+	Env          map[string]string   `json:"env,omitempty"`
+	Cache        *MutationBuildCache `json:"cache,omitempty"`
+	BuildTargets []string            `json:"build_targets,omitempty"`
+}
+
+// MutationBuildStep consumes snapshot inputs and artifacts from direct dependencies.
+type MutationBuildStep struct {
+	Commands  [][]string `json:"commands"`
+	DependsOn []string   `json:"depends_on,omitempty"`
+	MutationBuildCache
 }
 
 // Cache — явный контракт доверенной герметичной сборки. В её cwd только Inputs.
@@ -55,11 +65,12 @@ type MutationTest struct {
 }
 
 type Mutation struct {
-	ID         string         `json:"id"`
-	Edits      []MutationEdit `json:"edits"`
-	Tests      []string       `json:"tests,omitempty"`
-	Equivalent bool           `json:"equivalent,omitempty"`
-	Profile    string         `json:"profile,omitempty"`
+	ID            string         `json:"id"`
+	Edits         []MutationEdit `json:"edits"`
+	Tests         []string       `json:"tests,omitempty"`
+	Equivalent    bool           `json:"equivalent,omitempty"`
+	Profile       string         `json:"profile,omitempty"`
+	PriorityTests []string       `json:"priority_tests,omitempty"`
 }
 
 type MutationEdit struct {
@@ -101,6 +112,9 @@ func ValidateMutationPlan(p MutationPlan, selected []string) error {
 		if !commandOK(c) {
 			return errors.New("build commands must be nonempty argument arrays")
 		}
+	}
+	if err := validateMutationBuildGraph(p, commandOK); err != nil {
+		return err
 	}
 	tests := map[string]bool{}
 	for _, t := range p.Tests {
@@ -181,6 +195,15 @@ func ValidateMutationPlan(p MutationPlan, selected []string) error {
 				return fmt.Errorf("%s: test %s is outside profile", m.ID, id)
 			}
 			seenTests[id] = true
+		}
+		priority := map[string]bool{}
+		for _, id := range m.PriorityTests {
+			if !tests[id] || priority[id] ||
+				(len(m.Tests) > 0 && !seenTests[id]) ||
+				(m.Profile != "" && !containsMutationTest(p.Profiles[m.Profile].Tests, id)) {
+				return fmt.Errorf("%s: priority test %s is duplicate or outside selection", m.ID, id)
+			}
+			priority[id] = true
 		}
 	}
 	if len(selected) == 0 {
