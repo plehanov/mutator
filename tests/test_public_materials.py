@@ -13,6 +13,9 @@ def public_files():
     for folder in PUBLIC_ROOTS:
         files.extend(p for p in (ROOT / folder).rglob("*")
                      if p.is_file() and p != Path(__file__).resolve()
+                     and p.name != "AGENTS.md"
+                     and not any(part in (".git", ".opencode", ".agents", ".local", "__pycache__")
+                                 for part in p.relative_to(ROOT).parts)
                      and p.suffix in (".md", ".py", ".json", ".sh", ".go"))
     return files
 

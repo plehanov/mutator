@@ -36,18 +36,20 @@ type FailureSummary struct {
 }
 
 type ScenarioSummary struct {
-	Version        int              `json:"version"`
-	Batch          string           `json:"batch"`
-	Finished       bool             `json:"finished"`
-	Success        bool             `json:"success"`
-	ElapsedSec     float64          `json:"elapsed_sec"`
-	Statuses       map[string]int   `json:"statuses"`
-	Counts         map[string]int64 `json:"counts"`
-	Failures       []FailureSummary `json:"failures"`
-	ReportJSON     string           `json:"report_json"`
-	ReportMarkdown string           `json:"report_markdown"`
-	Heuristics     string           `json:"heuristics"`
-	Note           string           `json:"note,omitempty"`
+	Version        int               `json:"version"`
+	Batch          string            `json:"batch"`
+	Finished       bool              `json:"finished"`
+	Success        bool              `json:"success"`
+	ElapsedSec     float64           `json:"elapsed_sec"`
+	Statuses       map[string]int    `json:"statuses"`
+	Counts         map[string]int64  `json:"counts"`
+	Failures       []FailureSummary  `json:"failures"`
+	ArtifactsDir   string            `json:"artifacts_dir"`
+	Logs           map[string]string `json:"logs"`
+	ReportJSON     string            `json:"report_json"`
+	ReportMarkdown string            `json:"report_markdown"`
+	Heuristics     string            `json:"heuristics"`
+	Note           string            `json:"note,omitempty"`
 }
 
 type CommandError struct {
@@ -295,7 +297,12 @@ func finishScenario(s *State, batch, dir string, start time.Time, finished bool,
 	summary := ScenarioSummary{Version: 1, Batch: batch, Finished: finished, Success: finished, ElapsedSec: time.Since(start).Seconds(),
 		Statuses: v.Statuses, Counts: v.Counts, Failures: []FailureSummary{}, ReportJSON: filepath.Join(dir, "report.json"),
 		ReportMarkdown: filepath.Join(dir, "report.md"), Heuristics: filepath.Join(dir, "heuristics.json"), Note: note}
+	summary.ArtifactsDir = filepath.Join(s.Config.StateDir, "artifacts")
+	summary.Logs = map[string]string{}
 	for _, e := range v.Tasks {
+		if e.Attempt > 0 {
+			summary.Logs[e.Job.ID] = filepath.Join(summary.ArtifactsDir, e.Job.ID, fmt.Sprintf("attempt-%d", e.Attempt), "output.log")
+		}
 		if domain.Terminal(e.Status) && e.Status != "succeeded" {
 			summary.Success = false
 			summary.Failures = append(summary.Failures, FailureSummary{ID: e.Job.ID, Status: e.Status, Reason: e.Reason,
@@ -320,7 +327,7 @@ func finishScenario(s *State, batch, dir string, start time.Time, finished bool,
 			return err
 		}
 	} else {
-		if _, err := fmt.Fprintf(out, "batch=%s finished=%t success=%t states=%v report=%s\n", batch, finished, summary.Success, summary.Statuses, summary.ReportMarkdown); err != nil {
+		if _, err := fmt.Fprintf(out, "batch=%s finished=%t success=%t states=%v report=%s logs_dir=%s\n", batch, finished, summary.Success, summary.Statuses, summary.ReportMarkdown, summary.ArtifactsDir); err != nil {
 			return err
 		}
 	}

@@ -97,6 +97,12 @@ func mcpTools() []any {
 		readOnly          bool
 	}{
 		{"mutator_scenario", "Execute a complete scenario without agent polling; return one compact final summary, or detach and save it.", []string{"scenario"}, false},
+		{"mutator_mutation_validate", "Check an explicit mutation selection, commands, snapshot inputs and exact anchors without executing tests.", []string{"plan", "mutants"}, true},
+		{"mutator_mutation_prepare", "Prepare private source copies and an M0-gated scenario for an explicit comma-separated mutant selection; does not execute tests.", []string{"plan", "mutants"}, false},
+		{"mutator_mutation_report", "Save and return a mutation report, optionally comparing selected statuses with a previous report.", []string{"run", "baseline"}, false},
+		{"mutator_mutation_external_validate", "Check an existing-engine bridge configuration and explicit selection without executing it.", []string{"config", "mutants"}, true},
+		{"mutator_mutation_external_prepare", "Prepare an existing-engine bridge scenario in an existing workspace; does not execute checks.", []string{"config", "mutants"}, false},
+		{"mutator_mutation_external_report", "Join an existing-engine result with the authoritative scheduler outcome and save a final report.", []string{"run"}, false},
 		{"mutator_validate", "Resolve a selection and validate tool paths without executing tests.", []string{"group", "test", "match", "exclude", "selection", "catalog", "tools", "batch"}, true},
 		{"mutator_submit", "Queue a selected batch for the existing pool; does not launch a runner.", []string{"group", "test", "match", "exclude", "selection", "catalog", "tools", "batch", "job"}, false},
 		{"mutator_run", "Start a background resource-controlled pool. Executes trusted workspace commands.", []string{"group", "test", "match", "exclude", "selection", "catalog", "tools", "batch", "heuristics"}, false},
@@ -132,6 +138,52 @@ func callMCP(name string, args map[string]json.RawMessage) (string, error) {
 	var workspace string
 	if err := json.Unmarshal(args["workspace"], &workspace); err != nil || !filepath.IsAbs(workspace) {
 		return "", errors.New("workspace must be an absolute path")
+	}
+	for _, action := range []string{"validate", "prepare", "report"} {
+		if name != "mutator_mutation_external_"+action {
+			continue
+		}
+		argv := []string{action + "-external", "--workspace", workspace}
+		for _, field := range []string{"config", "mutants", "run"} {
+			if raw, exists := args[field]; exists {
+				var value string
+				if err := json.Unmarshal(raw, &value); err != nil {
+					return "", fmt.Errorf("%s must be a string", field)
+				}
+				if field != "mutants" && !filepath.IsAbs(value) {
+					return "", fmt.Errorf("%s must be an absolute path", field)
+				}
+				argv = append(argv, "--"+field, value)
+			}
+		}
+		var buf bytes.Buffer
+		if err := externalMutationCLI(argv, &buf); err != nil {
+			return "", fmt.Errorf("%w\n%s", err, buf.String())
+		}
+		return buf.String(), nil
+	}
+	for _, action := range []string{"validate", "prepare", "report"} {
+		if name != "mutator_mutation_"+action {
+			continue
+		}
+		argv := []string{action, "--workspace", workspace}
+		for _, field := range []string{"plan", "mutants", "run", "baseline"} {
+			if raw, exists := args[field]; exists {
+				var value string
+				if err := json.Unmarshal(raw, &value); err != nil {
+					return "", fmt.Errorf("%s must be a string", field)
+				}
+				if field != "mutants" && !filepath.IsAbs(value) {
+					return "", fmt.Errorf("%s must be an absolute path", field)
+				}
+				argv = append(argv, "--"+field, value)
+			}
+		}
+		var buf bytes.Buffer
+		if err := mutationCLI(argv, &buf); err != nil {
+			return "", fmt.Errorf("%w\n%s", err, buf.String())
+		}
+		return buf.String(), nil
 	}
 	action := ""
 	for _, known := range []string{"scenario", "validate", "submit", "run", "status", "report", "heuristics", "logs", "pause", "resume", "cancel"} {

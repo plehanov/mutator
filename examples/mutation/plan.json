@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "source": "project",
+  "include": ["calculator.py", "check.py"],
+  "max_snapshot_mib": 1,
+  "build": [
+    ["@python", "-m", "py_compile", "calculator.py", "check.py"]
+  ],
+  "tests": [
+    {
+      "id": "arithmetic",
+      "command": ["@python", "check.py"],
+      "kill_exit_codes": [10]
+    }
+  ],
+  "mutants": [
+    {
+      "id": "sum-minus-one",
+      "edits": [
+        {"path": "calculator.py", "before": "return sum(values)", "after": "return sum(values) - 1"}
+      ]
+    },
+    {
+      "id": "maximum-to-minimum",
+      "edits": [
+        {"path": "calculator.py", "before": "return max(values)", "after": "return min(values)"}
+      ]
+    },
+    {
+      "id": "sum-equivalent",
+      "equivalent": true,
+      "edits": [
+        {"path": "calculator.py", "before": "return sum(values)", "after": "return sum(values) + 0"}
+      ]
+    }
+  ],
+  "resources": {
+    "cores": 1,
+    "threads": 1,
+    "memory_mib": 64,
+    "pids": 32,
+    "timeout_sec": 30
+  }
+}
