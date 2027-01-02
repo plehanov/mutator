@@ -14,9 +14,16 @@ import (
 
 func poolCLI(args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: mutator pool inventory|plan|dispatch")
+		return errors.New("usage: mutator pool sync|clean|inventory|plan|dispatch")
 	}
 	switch args[0] {
+	case "sync", "clean":
+		return poolSyncCLI(args[0], args[1:], out)
+	case "__sync_pull":
+		if len(args) != 1 {
+			return errors.New("unexpected deployment arguments")
+		}
+		return poolSyncWorkerCLI(os.Stdin, out)
 	case "inventory":
 		return poolInventoryCLI(args[1:], out)
 	case "dispatch":
@@ -33,7 +40,7 @@ func poolCLI(args []string, out io.Writer) error {
 		return poolProbeCLI(os.Stdin, out)
 	case "plan":
 	default:
-		return errors.New("usage: mutator pool inventory|plan|dispatch")
+		return errors.New("usage: mutator pool sync|clean|inventory|plan|dispatch")
 	}
 	f := flag.NewFlagSet("pool plan", flag.ContinueOnError)
 	f.SetOutput(out)

@@ -62,6 +62,14 @@ func poolWorkerCLI(in io.Reader, out io.Writer) error {
 }
 
 func handlePoolWorker(c Config, req poolWorkerRequest, jobID string) (poolWorkerStatus, error) {
+	sourceLease, err := infrastructure.AcquirePoolSourceLock(req.Probe.Source)
+	if err != nil {
+		return poolWorkerStatus{}, err
+	}
+	defer sourceLease.Close()
+	if err := infrastructure.CheckPoolSourceWorkspace(req.Probe.Source, req.Probe.Workspace); err != nil {
+		return poolWorkerStatus{}, err
+	}
 	box := filepath.Join(c.StateDir, "pool", "attempts", req.Batch)
 	lease, err := (infrastructure.Backend{}).AcquireLock(filepath.Join(box, "attempt.lock"))
 	if err != nil {

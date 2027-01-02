@@ -97,6 +97,8 @@ func mcpTools() []any {
 		fields            []string
 		readOnly          bool
 	}{
+		{"mutator_pool_sync", "Deploy explicit local inputs to managed stand directories over SSH. Does not launch jobs.", []string{"config", "workload", "source", "dataset"}, false},
+		{"mutator_pool_clean", "Remove an unchanged owned dataset from idle stands. Preserves workspace state and logs.", []string{"config", "dataset"}, false},
 		{"mutator_pool_inventory", "Probe local and SSH workers and save the observed pool input. Does not launch jobs.", []string{"config", "workload", "output"}, false},
 		{"mutator_pool_plan", "Preview worker assignments without launching jobs.", []string{"input"}, true},
 		{"mutator_pool_dispatch", "Dispatch or reconcile trusted jobs over local or SSH workers using the same journal.", []string{"config", "input", "journal", "move"}, false},
@@ -129,6 +131,10 @@ func mcpTools() []any {
 			props[field] = map[string]any{"type": "string"}
 		}
 		switch spec.name {
+		case "mutator_pool_sync", "mutator_pool_clean":
+			required = append(required, spec.fields...)
+			props["dry_run"] = map[string]any{"type": "boolean"}
+			props["timeout_sec"] = map[string]any{"type": "integer", "minimum": 1, "maximum": 604800}
 		case "mutator_pool_inventory", "mutator_pool_plan":
 			required = append(required, spec.fields...)
 		case "mutator_pool_dispatch":
@@ -163,7 +169,8 @@ func mcpTools() []any {
 		out = append(out, map[string]any{"name": spec.name, "description": spec.description,
 			"inputSchema": map[string]any{"type": "object", "properties": props, "required": required, "additionalProperties": false},
 			"annotations": map[string]any{"readOnlyHint": spec.readOnly, "destructiveHint": !spec.readOnly,
-				"openWorldHint": spec.name == "mutator_pool_inventory" || spec.name == "mutator_pool_dispatch"}})
+				"openWorldHint": spec.name == "mutator_pool_inventory" || spec.name == "mutator_pool_dispatch" ||
+					spec.name == "mutator_pool_sync" || spec.name == "mutator_pool_clean"}})
 	}
 	return out
 }
@@ -177,7 +184,7 @@ func callMCP(name string, args map[string]json.RawMessage) (string, error) {
 		return mutationGenerateMCP(args)
 	}
 	switch name {
-	case "mutator_pool_inventory", "mutator_pool_plan", "mutator_pool_dispatch":
+	case "mutator_pool_inventory", "mutator_pool_plan", "mutator_pool_dispatch", "mutator_pool_sync", "mutator_pool_clean":
 		return poolMCP(strings.TrimPrefix(name, "mutator_pool_"), args)
 	}
 	for _, action := range []string{"validate", "prepare", "report", "run", "wait", "notify"} {
